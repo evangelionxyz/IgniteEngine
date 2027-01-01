@@ -949,30 +949,38 @@ namespace ignite
     void Scene::UpdateTransforms(float deltaTime)
     {
         IGN_PROFILE_FUNCTION();
+        ScopedCPUTimer cpuUpdateTransforms(CPUTimingSlot::SceneUpdateTransforms);
         UpdateAnimations(deltaTime);
 
         registry->view<IDComponent, TransformComponent>().each([this](entt::entity e, const auto &id, const auto &tr)
         {
             if (id.parent == 0)
             {
-                UpdateTransformRecursive(Entity{ e, this }, glm::mat4(1.0f));
+                UpdateTransformRecursive(Entity{ e, this }, glm::mat4(1.0f), false);
             }
         });
 
         auto staticMeshView = registry->view<TransformComponent, RenderingComponent, StaticMeshComponent>();
         for (entt::entity e : staticMeshView)
         {
-            const auto &[tr, rc, smc] = staticMeshView.get<TransformComponent, RenderingComponent, StaticMeshComponent>(e);
+            auto [tr, rc, smc] = staticMeshView.get<TransformComponent, RenderingComponent, StaticMeshComponent>(e);
             if (!rc.visible || smc.handle == AssetHandle(0))
+                continue;
+
+            const bool hasCollider = registry->any_of<MeshColliderComponent>(e);
+            if (smc.hasCachedBounds && smc.cachedWorldVersion == tr.worldVersion && smc.cachedMeshHandle == smc.handle && !hasCollider)
                 continue;
 
             if (auto mesh = m_AssetManager->GetAsset<StaticMesh>(smc.handle))
             {
-                const auto worldMatrix = tr.world.GetMatrix();
+                const glm::mat4 worldMatrix = tr.hasCachedWorld ? tr.cachedWorldMatrix : tr.world.GetMatrix();
                 smc.normalMatrix = glm::transpose(glm::inverse(glm::mat3(worldMatrix)));
                 smc.worldAABB = mesh->localAABB.Transform(worldMatrix);
+                smc.cachedWorldVersion = tr.worldVersion;
+                smc.cachedMeshHandle = smc.handle;
+                smc.hasCachedBounds = true;
 
-                if (registry->any_of<MeshColliderComponent>(e))
+                if (hasCollider)
                 {
                     auto &mc = registry->get<MeshColliderComponent>(e);
                     if (mc.vertices.empty() || mc.indices.empty())
@@ -1010,21 +1018,33 @@ namespace ignite
         }
     }
 
-    void Scene::UpdateTransformRecursive(Entity entity, const glm::mat4 &parentWorldTransform)
+    void Scene::UpdateTransformRecursive(Entity entity, const glm::mat4 &parentWorldTransform, bool parentChanged)
     {
         TransformComponent &transform = entity.GetTransform();
         auto &id = entity.GetComponent<IDComponent>();
 
-        glm::mat4 worldMatrix = parentWorldTransform * transform.local.GetMatrix();
+        const bool localChanged = !transform.hasCachedWorld || transform.dirty
+            || transform.local.translation != transform.lastLocalTranslation
+            || transform.local.rotation != transform.lastLocalRotation
+            || transform.local.scale != transform.lastLocalScale;
+        const bool changed = parentChanged || localChanged;
 
-        Transform::Decompose(worldMatrix, transform.world);
-
-        transform.dirty = false;
+        if (changed)
+        {
+            transform.cachedWorldMatrix = parentWorldTransform * transform.local.GetMatrix();
+            Transform::Decompose(transform.cachedWorldMatrix, transform.world);
+            transform.lastLocalTranslation = transform.local.translation;
+            transform.lastLocalRotation = transform.local.rotation;
+            transform.lastLocalScale = transform.local.scale;
+            transform.hasCachedWorld = true;
+            transform.dirty = false;
+            ++transform.worldVersion;
+        }
 
         for (const UUID &childUUID : id.children)
         {
             Entity child = SceneManager::GetEntity(this, childUUID);
-            UpdateTransformRecursive(child, worldMatrix);
+            UpdateTransformRecursive(child, transform.cachedWorldMatrix, changed);
         }
     }
 
@@ -1036,7 +1056,7 @@ namespace ignite
         {
             if (id.parent == 0)
             {
-                UpdateTransformRecursive(Entity{ e, this }, glm::mat4(1.0f));
+                UpdateTransformRecursive(Entity{ e, this }, glm::mat4(1.0f), false);
             }
         });
 

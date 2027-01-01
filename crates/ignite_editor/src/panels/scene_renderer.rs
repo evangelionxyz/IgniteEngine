@@ -971,19 +971,23 @@ impl SceneRendererPanel {
             .into_any_element()
     }
 
-    // Renderer performance statistics and GPU timings (flat C struct, zero JSON).
+    // Renderer performance statistics and CPU/GPU timings (flat C struct, zero JSON).
     fn render_stats_tab(&self) -> AnyElement {
         let stats = self.engine.borrow().renderer_stats();
+        let total_cpu_ms = stats.totalCpuMs;
         let total_ms = stats.totalGpuMs;
         let draws = stats.drawCalls as u64;
         let sh_draws = stats.shadowDrawCalls as u64;
-        let static_m = stats.staticMeshes as u64;
+        let vis_static = stats.visibleStaticMeshes as u64;
+        let total_static = stats.totalStaticMeshes as u64;
         let skel_m = stats.skeletalMeshes as u64;
+        let vgeom_candidates = stats.vgeomCandidateClusters as u64;
         let indices = stats.indicesSubmitted;
         let vb = stats.gpuVertexBufferBytes;
         let ib = stats.gpuIndexBufferBytes;
         let cb = stats.gpuConstantBufferBytes;
         let total_mem_mb = (vb + ib + cb) as f64 / (1024.0 * 1024.0);
+        let vgeom_mem_mb = stats.vgeomPoolBytes as f64 / (1024.0 * 1024.0);
 
         let count = (stats.timingCount as usize).min(stats.timings.len());
         let mut timings: Vec<(String, f64)> = stats.timings[..count]
@@ -991,6 +995,13 @@ impl SceneRendererPanel {
             .map(|t| (fixed_c_buf_to_string(&t.name), t.ms))
             .collect();
         timings.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        let cpu_count = (stats.cpuTimingCount as usize).min(stats.cpuTimings.len());
+        let mut cpu_timings: Vec<(String, f64)> = stats.cpuTimings[..cpu_count]
+            .iter()
+            .map(|t| (fixed_c_buf_to_string(&t.name), t.ms))
+            .collect();
+        cpu_timings.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
         let kv = |k: &'static str, val: String| {
             div()
@@ -1022,14 +1033,52 @@ impl SceneRendererPanel {
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .child(kv("Total Frame CPU", format!("{total_cpu_ms:.3} ms")))
                     .child(kv("Total Timed GPU", format!("{total_ms:.3} ms")))
                     .child(kv("Draw Calls (3D)", format!("{draws} (CSM: {sh_draws})")))
                     .child(kv(
-                        "Meshes (Static / Skel)",
-                        format!("{static_m} / {skel_m}"),
+                        "Static Meshes (Vis / Total)",
+                        format!("{vis_static} / {total_static}"),
                     ))
+                    .child(kv("Skeletal Meshes", format!("{skel_m}")))
+                    .child(kv("VGeom Candidates", format!("{vgeom_candidates}")))
                     .child(kv("Indices Submitted", format!("{indices}")))
                     .child(kv("GPU Buffers Total", format!("{total_mem_mb:.2} MB")))
+                    .child(kv("VGeom Pool VRAM", format!("{vgeom_mem_mb:.2} MB")))
+                    .into_any_element(),
+            ))
+            // CPU duration breakdown by stage.
+            .child(collapsible_card(
+                "sr-stats-cpu-passes",
+                "CPU Timings",
+                Icon::Activity,
+                STATUS_SUCCESS,
+                false,
+                false,
+                |_, _| {},
+                None,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .when(cpu_timings.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .text_size(font_xs())
+                                .text_color(c(TEXT_MUTED))
+                                .child("No CPU timings available yet."),
+                        )
+                    })
+                    .children(cpu_timings.into_iter().map(|(name, ms)| {
+                        div()
+                            .h(px(20.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(font_xs())
+                            .child(div().text_color(c(TEXT_SECONDARY)).child(name))
+                            .child(div().text_color(c(TEXT)).child(format!("{ms:.3} ms")))
+                    }))
                     .into_any_element(),
             ))
             // GPU duration breakdown by render pass.

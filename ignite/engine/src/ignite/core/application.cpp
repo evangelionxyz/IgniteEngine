@@ -36,6 +36,56 @@ namespace ignite
 {
     static Application *s_AppInstance = nullptr;
 
+    static std::array<std::atomic<uint64_t>, static_cast<size_t>(CPUTimingSlot::Count)> s_CPUTimingNs{};
+
+    static const char *s_CPUTimingNames[static_cast<size_t>(CPUTimingSlot::Count)] = {
+        "Frame.Total",
+        "Main.OnUpdate",
+        "Scene.UpdateTransforms",
+        "Main.BeginFrameWait",
+        "Main.WaitRenderThread",
+        "Main.Present",
+        "Render.Total",
+        "Render.BuildPlan",
+        "Render.PreallocateGPU",
+        "Render.VGeomCollect",
+        "Render.RecordGraph",
+        "Render.Submit"
+    };
+
+    void CPUTimings::Record(CPUTimingSlot slot, double ms)
+    {
+        const size_t idx = static_cast<size_t>(slot);
+        if (idx >= s_CPUTimingNs.size())
+            return;
+        const uint64_t ns = ms > 0.0 ? static_cast<uint64_t>(ms * 1'000'000.0) : 0ull;
+        s_CPUTimingNs[idx].store(ns, std::memory_order_relaxed);
+    }
+
+    void CPUTimings::RecordNs(CPUTimingSlot slot, uint64_t ns)
+    {
+        const size_t idx = static_cast<size_t>(slot);
+        if (idx >= s_CPUTimingNs.size())
+            return;
+        s_CPUTimingNs[idx].store(ns, std::memory_order_relaxed);
+    }
+
+    double CPUTimings::GetMs(CPUTimingSlot slot)
+    {
+        const size_t idx = static_cast<size_t>(slot);
+        if (idx >= s_CPUTimingNs.size())
+            return 0.0;
+        return static_cast<double>(s_CPUTimingNs[idx].load(std::memory_order_relaxed)) * 1e-6;
+    }
+
+    const char *CPUTimings::GetName(CPUTimingSlot slot)
+    {
+        const size_t idx = static_cast<size_t>(slot);
+        if (idx >= static_cast<size_t>(CPUTimingSlot::Count))
+            return "";
+        return s_CPUTimingNames[idx];
+    }
+
     static void IgniteRustLogCallback(IgniteLogLevel level, const char *message)
     {
         if (message)
@@ -779,6 +829,7 @@ namespace ignite
     void Application::Tick(float deltaTime)
     {
         IGN_PROFILE_SCOPE("MainThread::Tick");
+        ScopedCPUTimer cpuFrameTotal(CPUTimingSlot::FrameTotal);
 
         m_DeltaTime = deltaTime;
         IGN_PROFILE_PLOT("Delta Time (s)", m_DeltaTime);
@@ -844,8 +895,11 @@ namespace ignite
         {
             IGN_PROFILE_SCOPE("MainThread::SimulationAndPresent");
 
-            for (auto layer = m_LayerStack.rbegin(); layer != m_LayerStack.rend(); ++layer)
-                (*layer)->OnUpdate(m_DeltaTime);
+            {
+                ScopedCPUTimer cpuOnUpdate(CPUTimingSlot::MainOnUpdate);
+                for (auto layer = m_LayerStack.rbegin(); layer != m_LayerStack.rend(); ++layer)
+                    (*layer)->OnUpdate(m_DeltaTime);
+            }
 
             SceneManager::ExecutePendingTransition();
 
@@ -854,6 +908,7 @@ namespace ignite
                 bool frameBegan = false;
                 {
                     IGN_PROFILE_SCOPE("MainThread::BeginFrame");
+                    ScopedCPUTimer cpuBeginFrame(CPUTimingSlot::MainBeginFrameWait);
                     frameBegan = deviceManager->BeginFrame();
                 }
 
@@ -868,6 +923,7 @@ namespace ignite
 
                     {
                         IGN_PROFILE_SCOPE("MainThread::WaitForRenderComplete");
+                        ScopedCPUTimer cpuWaitRender(CPUTimingSlot::MainWaitRenderThread);
                         std::unique_lock<std::mutex> lock(m_FrameMutex);
                         m_FrameCV.wait(lock, [this]
                         {
@@ -885,6 +941,7 @@ namespace ignite
                     bool presented = false;
                     {
                         IGN_PROFILE_SCOPE("MainThread::Present");
+                        ScopedCPUTimer cpuPresent(CPUTimingSlot::MainPresent);
                         presented = deviceManager->Present();
                     }
 

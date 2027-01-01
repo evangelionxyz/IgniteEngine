@@ -304,8 +304,15 @@ struct IgniteRenderStats
     uint32_t pointLights2D;
     uint32_t timingCount;
     IgniteGpuPassTiming timings[16];
+    double totalCpuMs;
+    uint64_t vgeomPoolBytes;
+    uint32_t visibleStaticMeshes;
+    uint32_t totalStaticMeshes;
+    uint32_t vgeomCandidateClusters;
+    uint32_t cpuTimingCount;
+    IgniteGpuPassTiming cpuTimings[16];
 };
-static_assert(sizeof(IgniteRenderStats) == 1232, "Unexpected IgniteRenderStats ABI layout");
+static_assert(sizeof(IgniteRenderStats) == 2416, "Unexpected IgniteRenderStats ABI layout");
 
 struct IgniteEngineStatus
 {

@@ -548,6 +548,7 @@ namespace ignite
 
         // Virtualized Geometry (Nanite-like, no Mesh Shaders)
         Ref<VirtualGeometryPool> m_VirtualGeometryPool;
+        std::vector<VirtualClusterCandidateGPU> m_VGeomCandidates;
         uint32_t m_VGeomLastCandidateCount = 0u;
         nri::PipelineLayout *m_VGeomHWPipelineLayout = nullptr;
         std::unordered_map<FramebufferKey, Ref<GraphicsPipeline>, FramebufferKeyHash> m_VGeomHWPSOCache;

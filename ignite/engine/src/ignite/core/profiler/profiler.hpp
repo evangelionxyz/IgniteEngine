@@ -5,6 +5,60 @@
 
 #include "ignite/core/base.hpp"
 
+#include <chrono>
+#include <cstdint>
+
+namespace ignite
+{
+    enum class CPUTimingSlot : uint32_t
+    {
+        FrameTotal = 0,
+        MainOnUpdate,
+        SceneUpdateTransforms,
+        MainBeginFrameWait,
+        MainWaitRenderThread,
+        MainPresent,
+        RenderTotal,
+        RenderBuildPlan,
+        RenderPreallocateGPU,
+        RenderVGeomCollect,
+        RenderRecordGraph,
+        RenderSubmit,
+        Count
+    };
+
+    class IGN_API CPUTimings
+    {
+    public:
+        static void Record(CPUTimingSlot slot, double ms);
+        static void RecordNs(CPUTimingSlot slot, uint64_t ns);
+        static double GetMs(CPUTimingSlot slot);
+        static const char *GetName(CPUTimingSlot slot);
+    };
+
+    struct ScopedCPUTimer
+    {
+        CPUTimingSlot slot;
+        std::chrono::steady_clock::time_point start;
+
+        explicit ScopedCPUTimer(CPUTimingSlot s)
+            : slot(s), start(std::chrono::steady_clock::now())
+        {
+        }
+
+        ~ScopedCPUTimer()
+        {
+            const auto end = std::chrono::steady_clock::now();
+            const uint64_t ns = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count());
+            CPUTimings::RecordNs(slot, ns);
+        }
+
+        ScopedCPUTimer(const ScopedCPUTimer &) = delete;
+        ScopedCPUTimer &operator=(const ScopedCPUTimer &) = delete;
+    };
+}
+
 // Note: If you want to trace you can enable by define IGN_ENABLE_TRACY
 //       Do not define TRACY_ENABLE directly
 

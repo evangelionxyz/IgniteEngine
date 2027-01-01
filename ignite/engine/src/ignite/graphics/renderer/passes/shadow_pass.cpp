@@ -236,7 +236,11 @@ namespace ignite
                             {
                                 auto &meshInstance = instances[idx];
                                 auto &primitive = meshInstance->GetPrimitive();
-                                if (!primitive || !primitive->vertexBuffer || !primitive->indexBuffer)
+                                if (!primitive)
+                                    continue;
+                                if (!primitive->vertexBuffer || !primitive->indexBuffer)
+                                    primitive->WriteBuffer(cmd);
+                                if (!primitive->vertexBuffer || !primitive->indexBuffer)
                                     continue;
 
                                 if (testSubmesh && (item.firstObjectIndexOffset + idx) < m_FramePacket.staticSubmeshAABBs.size())
@@ -771,7 +775,11 @@ namespace ignite
                             {
                                 auto &meshInstance = instances[idx];
                                 auto &primitive = meshInstance->GetPrimitive();
-                                if (!primitive || !primitive->vertexBuffer || !primitive->indexBuffer)
+                                if (!primitive)
+                                    continue;
+                                if (!primitive->vertexBuffer || !primitive->indexBuffer)
+                                    primitive->WriteBuffer(cmd);
+                                if (!primitive->vertexBuffer || !primitive->indexBuffer)
                                     continue;
 
                                 if (item.instanceCount > 1 && (item.firstObjectIndexOffset + idx) < m_FramePacket.staticSubmeshAABBs.size())

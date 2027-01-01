@@ -572,4 +572,16 @@ namespace ignite
         UploadPoolBuffer &pool = m_MaterialPools[slot];
         std::memcpy(pool.mapped, materials.data(), materials.size() * sizeof(Material_GPUData));
     }
+
+    uint64_t VirtualGeometryPool::GetAllocatedVRAMBytes() const
+    {
+        uint64_t total = 0;
+        total += static_cast<uint64_t>(m_VertexPool.capacity) * m_VertexPool.stride;
+        total += static_cast<uint64_t>(m_ClusterVertexPool.capacity) * m_ClusterVertexPool.stride;
+        total += static_cast<uint64_t>(m_ClusterTrianglePool.capacity) * m_ClusterTrianglePool.stride;
+        total += static_cast<uint64_t>(m_ClusterHeaderPool.capacity) * m_ClusterHeaderPool.stride;
+        for (const auto &mp : m_MaterialPools)
+            total += static_cast<uint64_t>(mp.capacity) * mp.stride;
+        return total;
+    }
 }

@@ -4051,6 +4051,7 @@ namespace ignite
         *outStats = {};
         const auto &timings = m_SceneRenderer->GetLastGPUTimingsMs();
         const auto &stats = Renderer::Stats;
+        const auto &fpStats = m_SceneRenderer->GetLastFramePacket().stats;
         double totalGpuMs = 0.0;
         uint32_t count = 0;
         for (const auto &[name, ms] : timings)
@@ -4080,6 +4081,30 @@ namespace ignite
         outStats->textGlyphs2D = static_cast<uint32_t>(stats.textCount);
         outStats->pointLights2D = static_cast<uint32_t>(stats.pointLight2dCount);
         outStats->timingCount = count;
+
+        outStats->totalCpuMs = CPUTimings::GetMs(CPUTimingSlot::FrameTotal);
+        outStats->vgeomPoolBytes = m_SceneRenderer->GetVirtualGeometryPool()
+            ? m_SceneRenderer->GetVirtualGeometryPool()->GetAllocatedVRAMBytes()
+            : 0ull;
+        outStats->visibleStaticMeshes = fpStats.visibleStaticMeshes;
+        outStats->totalStaticMeshes = fpStats.totalStaticMeshes;
+        outStats->vgeomCandidateClusters = m_SceneRenderer->GetVGeomLastCandidateCount();
+
+        uint32_t cpuCount = 0;
+        const uint32_t slotCount = static_cast<uint32_t>(CPUTimingSlot::Count);
+        for (uint32_t i = 0; i < slotCount && cpuCount < 16; ++i)
+        {
+            const auto slot = static_cast<CPUTimingSlot>(i);
+            const char *name = CPUTimings::GetName(slot);
+            if (!name || !*name)
+                continue;
+            const size_t n = std::min(std::strlen(name), size_t(63));
+            std::memcpy(outStats->cpuTimings[cpuCount].name, name, n);
+            outStats->cpuTimings[cpuCount].name[n] = '\0';
+            outStats->cpuTimings[cpuCount].ms = CPUTimings::GetMs(slot);
+            ++cpuCount;
+        }
+        outStats->cpuTimingCount = cpuCount;
         return true;
     }
 
@@ -4090,6 +4115,7 @@ namespace ignite
 
         const auto &timings = m_SceneRenderer->GetLastGPUTimingsMs();
         const auto &stats = Renderer::Stats;
+        const auto &fpStats = m_SceneRenderer->GetLastFramePacket().stats;
 
         nlohmann::json gpuTimingsJson = nlohmann::json::array();
         double totalGpuMs = 0.0;
@@ -4097,6 +4123,18 @@ namespace ignite
         {
             gpuTimingsJson.push_back({ { "name", name }, { "ms", ms } });
             totalGpuMs += ms;
+        }
+
+        nlohmann::json cpuTimingsJson = nlohmann::json::array();
+        const uint32_t slotCount = static_cast<uint32_t>(CPUTimingSlot::Count);
+        for (uint32_t i = 0; i < slotCount; ++i)
+        {
+            const auto slot = static_cast<CPUTimingSlot>(i);
+            const char *name = CPUTimings::GetName(slot);
+            if (name && *name)
+            {
+                cpuTimingsJson.push_back({ { "name", name }, { "ms", CPUTimings::GetMs(slot) } });
+            }
         }
 
         nlohmann::json pipelinesJson = nlohmann::json::array();
@@ -4111,12 +4149,21 @@ namespace ignite
             bindingsJson.push_back({ { "name", name }, { "count", count } });
         }
 
+        const uint64_t vgeomPoolBytes = m_SceneRenderer->GetVirtualGeometryPool()
+            ? m_SceneRenderer->GetVirtualGeometryPool()->GetAllocatedVRAMBytes()
+            : 0ull;
+
         nlohmann::json j = {
+            { "totalCpuMs", CPUTimings::GetMs(CPUTimingSlot::FrameTotal) },
             { "totalGpuMs", totalGpuMs },
             { "drawCalls", stats.drawCallCount },
             { "shadowDrawCalls", stats.shadowDrawCallCount },
             { "staticMeshes", stats.staticMeshCount },
+            { "visibleStaticMeshes", fpStats.visibleStaticMeshes },
+            { "totalStaticMeshes", fpStats.totalStaticMeshes },
             { "skeletalMeshes", stats.skeletalMeshCount },
+            { "vgeomCandidateClusters", m_SceneRenderer->GetVGeomLastCandidateCount() },
+            { "vgeomPoolBytes", vgeomPoolBytes },
             { "indicesSubmitted", stats.indexCount3D },
             { "quads2D", stats.quadCount },
             { "lines2D", stats.lineCount },
@@ -4127,6 +4174,7 @@ namespace ignite
             { "gpuIndexBufferBytes", stats.gpuIndexBufferBytes },
             { "gpuConstantBufferBytes", stats.gpuConstantBufferBytes },
             { "gpuTimings", gpuTimingsJson },
+            { "cpuTimings", cpuTimingsJson },
             { "pipelines", pipelinesJson },
             { "bindingSets", bindingsJson }
         };

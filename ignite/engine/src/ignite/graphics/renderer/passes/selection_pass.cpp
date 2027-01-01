@@ -98,6 +98,26 @@ namespace ignite
         const bool startedRendering = !framebuffer->IsRendering();
         if (startedRendering)
         {
+            // Ensure selected static meshes have GPU VB/IB uploaded before opening the render pass
+            auto preStaticView = m_Scene->registry->view<TransformComponent, RenderingComponent, StaticMeshComponent>();
+            for (entt::entity e : preStaticView)
+            {
+                const uint32_t objectID = static_cast<uint32_t>(static_cast<uint64_t>(m_Scene->registry->get<IDComponent>(e).uuid));
+                if (std::ranges::find(m_SelectedEntities, objectID) == m_SelectedEntities.end())
+                    continue;
+                const auto &[tr, rc, smc] = preStaticView.get<TransformComponent, RenderingComponent, StaticMeshComponent>(e);
+                if (!rc.visible || smc.handle == AssetHandle(0))
+                    continue;
+                if (auto staticMesh = ResolveAsset<StaticMesh>(smc.handle))
+                {
+                    for (auto &meshInstance : staticMesh->GetMeshInstances())
+                    {
+                        if (auto &primitive = meshInstance->GetPrimitive(); primitive && (!primitive->vertexBuffer || !primitive->indexBuffer))
+                            primitive->WriteBuffer(cmd);
+                    }
+                }
+            }
+
             framebuffer->SetClearColorAttachmentFloat(glm::vec4(0.0f), 0);
             if (framebuffer->GetColorAttachmentCount() > 1)
                 framebuffer->SetClearColorAttachmentUint(0xFFFFFFFFu, 1);

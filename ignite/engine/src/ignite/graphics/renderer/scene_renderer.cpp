@@ -719,6 +719,7 @@ namespace ignite
     void SceneRenderer::Render(ICamera *camera, FrameContext *frameContext, bool drawDebug, RenderTarget *targetFramebuffer)
     {
         IGN_PROFILE_FUNCTION();
+        ScopedCPUTimer cpuRenderTotal(CPUTimingSlot::RenderTotal);
 
         if (!camera)
             return;
@@ -799,9 +800,10 @@ namespace ignite
 
         // 1. Build render plan before opening the command buffer so all render target /
         // post-process allocations & resizes happen while the GPU is synchronized.
-        RenderPlan plan = BuildRenderPlan(camera, drawDebug, postProcessing, isGameCamera);
-
+        RenderPlan plan;
         {
+            ScopedCPUTimer cpuBuildPlan(CPUTimingSlot::RenderBuildPlan);
+            plan = BuildRenderPlan(camera, drawDebug, postProcessing, isGameCamera);
             if (m_CascadedShadowMap && m_Scene && m_Scene->registry && plan.hasActiveShadows)
             {
                 auto dirLightView = m_Scene->registry->view<DirectionalLightComponent>();
@@ -1099,10 +1101,12 @@ namespace ignite
 
             if (plan.hasMeshes || plan.hasTerrain)
             {
+                ScopedCPUTimer cpuPreallocate(CPUTimingSlot::RenderPreallocateGPU);
                 PreallocateGPUData(cmd, frameContext);
             }
             else
             {
+                CPUTimings::Record(CPUTimingSlot::RenderPreallocateGPU, 0.0);
                 m_FramePacket.Clear();
             }
 
@@ -1131,14 +1135,16 @@ namespace ignite
                 && sceneRenderSettings.vgeomSWMaxRectPx > 0.0f;
             const bool vgeomTrackOverdraw = (m_SceneGPUData.renderMode == RENDER_MODE_VGEOM_OVERDRAW);
 
-            std::vector<VirtualClusterCandidateGPU> vgeomCandidates;
             std::unordered_set<Material *> vgeomUploadedMaterials;
             bool vgeomActiveThisFrame = false;
             if (vgeomEligible)
             {
                 const bool markForLegacy = !msaaActive;
-                vgeomActiveThisFrame = CollectVirtualGeometryCandidates(
-                    cmd, camera, frameContext, vgeomFrameSlot, markForLegacy, vgeomCandidates, vgeomUploadedMaterials);
+                {
+                    ScopedCPUTimer cpuVGeomCollect(CPUTimingSlot::RenderVGeomCollect);
+                    vgeomActiveThisFrame = CollectVirtualGeometryCandidates(
+                        cmd, camera, frameContext, vgeomFrameSlot, markForLegacy, m_VGeomCandidates, vgeomUploadedMaterials);
+                }
                 if (vgeomActiveThisFrame)
                 {
                     EnsureVGeomTargets(target, renderWidth, renderHeight, vgeomTrackOverdraw, vgeomCanUseSW, /*useSeparateDepth=*/msaaActive);
@@ -1146,12 +1152,15 @@ namespace ignite
                     {
                         vgeomActiveThisFrame = false;
                         m_FramePacket.vgeomHandledSubmeshes.clear();
+                        m_FramePacket.vgeomHandledAllStaticSubmeshes = false;
                     }
                 }
             }
             else
             {
+                CPUTimings::Record(CPUTimingSlot::RenderVGeomCollect, 0.0);
                 m_FramePacket.vgeomHandledSubmeshes.clear();
+                m_FramePacket.vgeomHandledAllStaticSubmeshes = false;
                 m_VGeomLastCandidateCount = 0u;
             }
             const bool vgeomOwnsSceneDepth = vgeomActiveThisFrame && !msaaActive;
@@ -1390,7 +1399,7 @@ namespace ignite
                     {
                         IGN_PROFILE_SCOPE("SceneRenderer::VGeomCullAndRaster");
                         RunVGeomCullAndRasterPass(
-                            c, camera, frameContext, target.get(), vgeomCandidates,
+                            c, camera, frameContext, target.get(), m_VGeomCandidates,
                             vgeomFrameSlot, vgeomCanUseSW, vgeomTrackOverdraw, /*allowTwoPassHiZ=*/true);
                     });
             }
@@ -2575,56 +2584,59 @@ namespace ignite
                 && slot.postAsyncCommandBuffer != nullptr
                 && m_AsyncComputeFence != nullptr;
 
-            if (useAsyncCompute)
             {
-                const auto &nri = dm->GetCoreInterface();
-                nri::Queue *gfxQueue = dm->GetGraphicsQueue();
-                nri::Queue *cmpQueue = dm->GetComputeQueue();
-                nri::DescriptorPool *pool = BindlessSystem::GetDescriptorPool();
+                ScopedCPUTimer cpuRecordGraph(CPUTimingSlot::RenderRecordGraph);
+                if (useAsyncCompute)
+                {
+                    const auto &nri = dm->GetCoreInterface();
+                    nri::Queue *gfxQueue = dm->GetGraphicsQueue();
+                    nri::Queue *cmpQueue = dm->GetComputeQueue();
+                    nri::DescriptorPool *pool = BindlessSystem::GetDescriptorPool();
 
-                nri.BeginCommandBuffer(*slot.computeCommandBuffer, pool);
-                nri.BeginCommandBuffer(*slot.overlapCommandBuffer, pool);
-                nri.BeginCommandBuffer(*slot.postAsyncCommandBuffer, pool);
+                    nri.BeginCommandBuffer(*slot.computeCommandBuffer, pool);
+                    nri.BeginCommandBuffer(*slot.overlapCommandBuffer, pool);
+                    nri.BeginCommandBuffer(*slot.postAsyncCommandBuffer, pool);
 
-                const uint64_t forkVal = m_NextAsyncFenceValue++;
-                const uint64_t joinVal = m_NextAsyncFenceValue++;
+                    const uint64_t forkVal = m_NextAsyncFenceValue++;
+                    const uint64_t joinVal = m_NextAsyncFenceValue++;
 
-                m_RenderGraph.ExecuteWithAsyncCompute(
-                    cmd,
-                    slot.computeCommandBuffer,
-                    slot.overlapCommandBuffer,
-                    slot.postAsyncCommandBuffer,
-                    [&]()
-                    {
-                        SubmitQueueCommandBuffer(gfxQueue, cmd, nullptr, 0, nri::StageBits::NONE,
-                            m_AsyncComputeFence, forkVal, nri::StageBits::ALL);
-                    },
-                    [&]()
-                    {
-                        SubmitQueueCommandBuffer(cmpQueue, slot.computeCommandBuffer,
-                            m_AsyncComputeFence, forkVal, nri::StageBits::COMPUTE_SHADER,
-                            m_AsyncComputeFence, joinVal, nri::StageBits::COMPUTE_SHADER);
-                    },
-                    [&]()
-                    {
-                        SubmitQueueCommandBuffer(gfxQueue, slot.overlapCommandBuffer,
-                            nullptr, 0, nri::StageBits::NONE,
-                            nullptr, 0, nri::StageBits::NONE);
-                    },
-                    &gpuTimer);
+                    m_RenderGraph.ExecuteWithAsyncCompute(
+                        cmd,
+                        slot.computeCommandBuffer,
+                        slot.overlapCommandBuffer,
+                        slot.postAsyncCommandBuffer,
+                        [&]()
+                        {
+                            SubmitQueueCommandBuffer(gfxQueue, cmd, nullptr, 0, nri::StageBits::NONE,
+                                m_AsyncComputeFence, forkVal, nri::StageBits::ALL);
+                        },
+                        [&]()
+                        {
+                            SubmitQueueCommandBuffer(cmpQueue, slot.computeCommandBuffer,
+                                m_AsyncComputeFence, forkVal, nri::StageBits::COMPUTE_SHADER,
+                                m_AsyncComputeFence, joinVal, nri::StageBits::COMPUTE_SHADER);
+                        },
+                        [&]()
+                        {
+                            SubmitQueueCommandBuffer(gfxQueue, slot.overlapCommandBuffer,
+                                nullptr, 0, nri::StageBits::NONE,
+                                nullptr, 0, nri::StageBits::NONE);
+                        },
+                        &gpuTimer);
 
-                gpuTimer.Resolve(slot.postAsyncCommandBuffer);
-                const uint64_t frameSignal = m_NextFenceValue++;
-                SubmitQueueCommandBuffer(gfxQueue, slot.postAsyncCommandBuffer,
-                    m_AsyncComputeFence, joinVal, nri::StageBits::COMPUTE_SHADER | nri::StageBits::FRAGMENT_SHADER,
-                    m_CommandFence, frameSignal, nri::StageBits::ALL);
-                slot.fenceValue = frameSignal;
-                slot.asyncFenceValue = joinVal;
-                m_IsCommandBufferRecording = false;
-            }
-            else
-            {
-                m_RenderGraph.Execute(cmd, &gpuTimer);
+                    gpuTimer.Resolve(slot.postAsyncCommandBuffer);
+                    const uint64_t frameSignal = m_NextFenceValue++;
+                    SubmitQueueCommandBuffer(gfxQueue, slot.postAsyncCommandBuffer,
+                        m_AsyncComputeFence, joinVal, nri::StageBits::COMPUTE_SHADER | nri::StageBits::FRAGMENT_SHADER,
+                        m_CommandFence, frameSignal, nri::StageBits::ALL);
+                    slot.fenceValue = frameSignal;
+                    slot.asyncFenceValue = joinVal;
+                    m_IsCommandBufferRecording = false;
+                }
+                else
+                {
+                    m_RenderGraph.Execute(cmd, &gpuTimer);
+                }
             }
 
             if ((postProcessing.sampleMethod == SampleMethod::TAA || postProcessing.upscalingMode == UpscalingMode::TAAU || postProcessing.upscalingMode == UpscalingMode::FSR3) && (target->taaHistoryRT[currHistoryIndex] || target->fsrUpscaler))
@@ -2658,7 +2670,10 @@ namespace ignite
         m_FramePacket.stats.colorDrawCalls = static_cast<uint32_t>(Renderer::Stats.drawCallCount);
 
         gpuTimer.Resolve(cmd);
-        SubmitCommandBuffer(cmd);
+        {
+            ScopedCPUTimer cpuSubmit(CPUTimingSlot::RenderSubmit);
+            SubmitCommandBuffer(cmd);
+        }
         m_ResizeWaitedThisFrame = false;
     }
 
@@ -3335,17 +3350,27 @@ namespace ignite
             }
 
             std::vector<StaticMeshPrepared> prepared(candidates.size());
+            auto isIdentityMat4 = [](const glm::mat4 &m) -> bool
+            {
+                return m[0][0] == 1.0f && m[1][1] == 1.0f && m[2][2] == 1.0f && m[3][3] == 1.0f
+                    && m[0][1] == 0.0f && m[0][2] == 0.0f && m[0][3] == 0.0f
+                    && m[1][0] == 0.0f && m[1][2] == 0.0f && m[1][3] == 0.0f
+                    && m[2][0] == 0.0f && m[2][1] == 0.0f && m[2][3] == 0.0f
+                    && m[3][0] == 0.0f && m[3][1] == 0.0f && m[3][2] == 0.0f;
+            };
             auto prepareRange = [&](size_t start, size_t len)
             {
+                thread_local std::vector<float> thresholds;
                 for (size_t i = start; i < start + len; ++i)
                 {
                     const auto &c = candidates[i];
                     auto &out = prepared[i];
                     const auto &instances = c.mesh->GetMeshInstances();
-                    const glm::mat4 worldMat = c.tr->world.GetMatrix();
+                    const glm::mat4 worldMat = c.tr->hasCachedWorld ? c.tr->cachedWorldMatrix : c.tr->world.GetMatrix();
                     out.submeshGPUData.resize(instances.size());
                     out.submeshAABBs.resize(instances.size());
 
+                    const bool singleInstance = (instances.size() == 1);
                     for (size_t idx = 0; idx < instances.size(); ++idx)
                     {
                         const auto &meshInstance = instances[idx];
@@ -3353,6 +3378,19 @@ namespace ignite
                         if (idx < c.smc->cachedInstanceTransforms.size())
                         {
                             gpuData = c.smc->cachedInstanceTransforms[idx];
+                            out.submeshAABBs[idx] = (meshInstance->localAABB.max.x >= meshInstance->localAABB.min.x)
+                                ? meshInstance->localAABB.Transform(gpuData.transformation)
+                                : c.smc->worldAABB;
+                        }
+                        else if (isIdentityMat4(meshInstance->global))
+                        {
+                            gpuData.transformation = worldMat;
+                            gpuData.normal = c.smc->normalMatrix;
+                            out.submeshAABBs[idx] = singleInstance
+                                ? c.smc->worldAABB
+                                : ((meshInstance->localAABB.max.x >= meshInstance->localAABB.min.x)
+                                    ? meshInstance->localAABB.Transform(gpuData.transformation)
+                                    : c.smc->worldAABB);
                         }
                         else
                         {
@@ -3362,33 +3400,42 @@ namespace ignite
                             gpuData.normal = (std::abs(det) > 1e-8f)
                                 ? glm::mat4(glm::transpose(glm::inverse(upper3)))
                                 : c.smc->normalMatrix;
+                            out.submeshAABBs[idx] = (meshInstance->localAABB.max.x >= meshInstance->localAABB.min.x)
+                                ? meshInstance->localAABB.Transform(gpuData.transformation)
+                                : c.smc->worldAABB;
                         }
                         gpuData.objectID = c.objectID;
                         gpuData.boneOffset = 0;
                         gpuData.receiveShadow = c.rc->receiveShadow ? 1u : 0u;
                         out.submeshGPUData[idx] = gpuData;
-                        out.submeshAABBs[idx] = (meshInstance->localAABB.max.x >= meshInstance->localAABB.min.x)
-                            ? meshInstance->localAABB.Transform(gpuData.transformation)
-                            : c.smc->worldAABB;
                     }
 
-                    const float screenSize = MeshOptimizer::ComputeProjectedScreenSize(c.smc->worldAABB, camPos, projScaleY);
                     const uint32_t availLods = c.mesh->GetLODCount();
-                    std::vector<float> thresholds;
-                    if (!instances.empty() && instances[0] && instances[0]->GetPrimitive())
+                    if (availLods <= 1u)
                     {
-                        for (const auto &lvl : instances[0]->GetPrimitive()->lods)
-                            thresholds.push_back(lvl.screenSizeThreshold);
+                        out.selectedLOD = 0u;
                     }
-                    out.selectedLOD = MeshOptimizer::SelectLOD(
-                        c.mesh->GetLODSettings(),
-                        availLods,
-                        thresholds,
-                        screenSize,
-                        globalLodBias,
-                        c.smc->forcedLOD,
-                        c.smc->lodBias,
-                        c.previousLOD);
+                    else
+                    {
+                        const float screenSize = MeshOptimizer::ComputeProjectedScreenSize(c.smc->worldAABB, camPos, projScaleY);
+                        thresholds.clear();
+                        if (!instances.empty() && instances[0] && instances[0]->GetPrimitive())
+                        {
+                            const auto &lods = instances[0]->GetPrimitive()->lods;
+                            thresholds.reserve(lods.size());
+                            for (const auto &lvl : lods)
+                                thresholds.push_back(lvl.screenSizeThreshold);
+                        }
+                        out.selectedLOD = MeshOptimizer::SelectLOD(
+                            c.mesh->GetLODSettings(),
+                            availLods,
+                            thresholds,
+                            screenSize,
+                            globalLodBias,
+                            c.smc->forcedLOD,
+                            c.smc->lodBias,
+                            c.previousLOD);
+                    }
                 }
             };
 
@@ -3424,6 +3471,11 @@ namespace ignite
             }
 
             // Main-thread GPU buffer creation & object allocator commits
+            const bool deferLegacyStaticUpload = sceneRenderSettings.enableVirtualGeometry
+                && m_ActiveGPUCuller && m_ActiveGPUCuller->IsSupported()
+                && !m_FramePacket.cascadeShadow
+                && m_FramePacket.localShadowLights.empty();
+
             for (size_t i = 0; i < candidates.size(); ++i)
             {
                 const auto &c = candidates[i];
@@ -3435,24 +3487,27 @@ namespace ignite
 
                 for (size_t idx = 0; idx < instances.size(); ++idx)
                 {
-                    auto &primitive = instances[idx]->GetPrimitive();
-                    if (primitive)
+                    if (!deferLegacyStaticUpload)
                     {
-                        bool needsWrite = (!primitive->vertexBuffer || !primitive->indexBuffer);
-                        if (!needsWrite)
+                        auto &primitive = instances[idx]->GetPrimitive();
+                        if (primitive)
                         {
-                            for (const auto &lod : primitive->lods)
+                            bool needsWrite = (!primitive->vertexBuffer || !primitive->indexBuffer);
+                            if (!needsWrite)
                             {
-                                if (!lod.indices.empty() && !lod.indexBuffer)
+                                for (const auto &lod : primitive->lods)
                                 {
-                                    needsWrite = true;
-                                    break;
+                                    if (!lod.indices.empty() && !lod.indexBuffer)
+                                    {
+                                        needsWrite = true;
+                                        break;
+                                    }
                                 }
                             }
-                        }
-                        if (needsWrite)
-                        {
-                            primitive->WriteBuffer(cmd);
+                            if (needsWrite)
+                            {
+                                primitive->WriteBuffer(cmd);
+                            }
                         }
                     }
                     const uint32_t objectIndex = frameContext->objectAllocator.Allocate(cmd, prep.submeshGPUData[idx]);
@@ -3466,7 +3521,7 @@ namespace ignite
                 StaticMeshPacketItem staticItem;
                 staticItem.entity = c.entity;
                 staticItem.objectID = c.objectID;
-                staticItem.worldMatrix = c.tr->world.GetMatrix();
+                staticItem.worldMatrix = c.tr->hasCachedWorld ? c.tr->cachedWorldMatrix : c.tr->world.GetMatrix();
                 staticItem.normalMatrix = c.smc->normalMatrix;
                 staticItem.mesh = c.mesh.get();
                 staticItem.component = c.smc;

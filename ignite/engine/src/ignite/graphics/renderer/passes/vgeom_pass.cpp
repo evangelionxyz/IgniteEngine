@@ -637,6 +637,7 @@ namespace ignite
         outCandidates.clear();
         m_VGeomLastCandidateCount = 0u;
         m_FramePacket.vgeomHandledSubmeshes.assign(m_FramePacket.staticMeshObjectIndices.size(), 0u);
+        m_FramePacket.vgeomHandledAllStaticSubmeshes = false;
 
         if (!cmd || !camera || !frameContext || m_FramePacket.staticMeshes.empty())
             return false;
@@ -670,11 +671,34 @@ namespace ignite
         const auto *objArray = reinterpret_cast<const Mesh_GPUData *>(frameContext->objectBuffer.GetMappedMemory());
         const size_t maxObjCount = objArray ? (frameContext->objectBuffer.GetByteSize() / sizeof(Mesh_GPUData)) : 0u;
 
+        const Frustum frustum(camera);
+        FramePacket::CullAABBsParallel(frustum, m_FramePacket.staticMeshAABBs, m_FramePacket.visibilityScratch);
+        m_FramePacket.stats.visibleStaticMeshes = 0u;
+        size_t unhandledCount = 0u;
+
         for (size_t cIdx = 0; cIdx < m_FramePacket.staticMeshes.size(); ++cIdx)
         {
             const StaticMeshPacketItem &item = m_FramePacket.staticMeshes[cIdx];
             if (!item.mesh || !item.component)
                 continue;
+
+            if (!m_FramePacket.visibilityScratch[cIdx])
+            {
+                if (markHandledForLegacy)
+                {
+                    const auto &instances = item.mesh->GetMeshInstances();
+                    const size_t count = std::min(instances.size(), static_cast<size_t>(item.instanceCount));
+                    for (size_t idx = 0; idx < count; ++idx)
+                    {
+                        const size_t flatSubIdx = item.firstObjectIndexOffset + idx;
+                        if (flatSubIdx < m_FramePacket.vgeomHandledSubmeshes.size())
+                            m_FramePacket.vgeomHandledSubmeshes[flatSubIdx] = 1u;
+                    }
+                }
+                continue;
+            }
+
+            m_FramePacket.stats.visibleStaticMeshes++;
 
             const auto &instances = item.mesh->GetMeshInstances();
             for (size_t idx = 0; idx < instances.size() && idx < item.instanceCount; ++idx)
@@ -682,6 +706,16 @@ namespace ignite
                 const size_t flatSubIdx = item.firstObjectIndexOffset + idx;
                 if (flatSubIdx >= m_FramePacket.staticMeshObjectIndices.size())
                     continue;
+
+                if (item.instanceCount > 1 && flatSubIdx < m_FramePacket.staticSubmeshAABBs.size())
+                {
+                    if (!frustum.IsAABBVisible(m_FramePacket.staticSubmeshAABBs[flatSubIdx]))
+                    {
+                        if (markHandledForLegacy)
+                            m_FramePacket.vgeomHandledSubmeshes[flatSubIdx] = 1u;
+                        continue;
+                    }
+                }
 
                 auto &meshInstance = instances[idx];
                 auto &primitive = meshInstance->GetPrimitive();
@@ -692,26 +726,45 @@ namespace ignite
                 Ref<Material> material = ResolveMeshMaterial(matHandle);
                 Material *matPtr = material ? material.get() : m_RuntimeMaterial.get();
                 if (!matPtr)
+                {
+                    ++unhandledCount;
                     continue;
+                }
 
                 // Only route standard opaque, front-culled submeshes through VGeom in this pass.
                 if (matPtr->GetType() != MaterialType::Opaque || matPtr->GetCullMode() != nri::CullMode::FRONT)
+                {
+                    ++unhandledCount;
                     continue;
+                }
 
                 const uint32_t objectIndex = m_FramePacket.staticMeshObjectIndices[flatSubIdx];
                 if (objectIndex >= maxObjCount)
+                {
+                    ++unhandledCount;
                     continue;
+                }
 
                 // Skip negatively-scaled (mirrored winding) instances so backface culling stays exact.
                 const glm::mat3 upper3(objArray[objectIndex].transformation);
                 if (glm::determinant(upper3) <= 1e-6f)
+                {
+                    ++unhandledCount;
                     continue;
+                }
 
                 if (!m_VirtualGeometryPool->EnsureUploaded(*primitive))
+                {
+                    ++unhandledCount;
                     continue;
+                }
 
                 const uint32_t matIndex = registerMaterial(matPtr);
-                if (uploadedMaterials.contains(matPtr))
+                if (uploadedMaterials.contains(matPtr) &&
+                    (matPtr->baseColorTextureHandle != AssetHandle(0)
+                     || matPtr->normalTextureHandle != AssetHandle(0)
+                     || matPtr->metallicTextureHandle != AssetHandle(0)
+                     || matPtr->roughnessTextureHandle != AssetHandle(0)))
                 {
                     const AABB *subAABBPtr = (flatSubIdx < m_FramePacket.staticSubmeshAABBs.size())
                         ? &m_FramePacket.staticSubmeshAABBs[flatSubIdx]
@@ -735,7 +788,6 @@ namespace ignite
                 }
 
                 const VirtualGeometryRange &r = primitive->vgeomRange;
-                outCandidates.reserve(outCandidates.size() + r.clusterCount);
                 for (uint32_t k = 0; k < r.clusterCount; ++k)
                 {
                     VirtualClusterCandidateGPU cand{};
@@ -755,6 +807,11 @@ namespace ignite
 
         if (outCandidates.empty())
             return false;
+
+        if (markHandledForLegacy)
+        {
+            m_FramePacket.vgeomHandledAllStaticSubmeshes = (unhandledCount == 0u);
+        }
 
         m_VirtualGeometryPool->FlushUploads(cmd, frameSlot);
         m_VirtualGeometryPool->UpdateMaterialBuffer(frameSlot, materialsThisFrame);

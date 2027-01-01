@@ -123,7 +123,7 @@ namespace ignite
         void ToggleGameplayPause();
 
         void UpdateTransforms(float deltaTime);
-        void UpdateTransformRecursive(Entity entity, const glm::mat4 &parentWorldTransform);
+        void UpdateTransformRecursive(Entity entity, const glm::mat4 &parentWorldTransform, bool parentChanged = true);
         void SyncPostPhysicsTransforms();
 
         void OnUpdateRuntimeSimulate(float deltaTime);

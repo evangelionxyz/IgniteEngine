@@ -37,8 +37,13 @@ namespace ignite
             m_OpaqueBatchBuilder.Clear();
 
             const size_t staticCount = m_FramePacket.staticMeshes.size();
-            if (staticCount > 0)
+            if (staticCount > 0 && m_FramePacket.vgeomHandledAllStaticSubmeshes)
             {
+                Renderer::Stats.staticMeshCount += m_FramePacket.stats.visibleStaticMeshes;
+            }
+            else if (staticCount > 0)
+            {
+                m_FramePacket.stats.visibleStaticMeshes = 0u;
                 FramePacket::CullAABBsParallel(frustum, m_FramePacket.staticMeshAABBs, m_FramePacket.visibilityScratch);
 
                 for (size_t cIdx = 0; cIdx < staticCount; ++cIdx)
@@ -62,7 +67,11 @@ namespace ignite
 
                         auto &meshInstance = instances[idx];
                         auto &primitive = meshInstance->GetPrimitive();
-                        if (!primitive || !primitive->vertexBuffer || !primitive->indexBuffer)
+                        if (!primitive)
+                            continue;
+                        if (!primitive->vertexBuffer || !primitive->indexBuffer)
+                            primitive->WriteBuffer(framebuffer->IsRendering() ? nullptr : cmd);
+                        if (!primitive->vertexBuffer || !primitive->indexBuffer)
                             continue;
 
                         const AABB *subAABBPtr = ((item.firstObjectIndexOffset + idx) < m_FramePacket.staticSubmeshAABBs.size())

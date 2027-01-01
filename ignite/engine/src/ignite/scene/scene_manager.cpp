@@ -745,11 +745,15 @@ namespace ignite
 
     Entity SceneManager::GetEntity(Scene *scene, UUID uuid)
     {
-        if (scene && scene->entities.contains(uuid))
+        if (scene)
         {
-            entt::entity handle = scene->entities.at(uuid);
-            if (scene->registry && scene->registry->valid(handle))
-                return Entity{ handle, scene };
+            auto it = scene->entities.find(uuid);
+            if (it != scene->entities.end())
+            {
+                entt::entity handle = it->second;
+                if (scene->registry && scene->registry->valid(handle))
+                    return Entity{ handle, scene };
+            }
         }
 
         return Entity{};

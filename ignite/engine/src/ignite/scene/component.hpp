@@ -339,6 +339,14 @@ namespace ignite
         Transform world;
         Transform local;
 
+        // ==== RUNTIME DATA ====
+        glm::mat4 cachedWorldMatrix = glm::mat4(1.0f);
+        glm::vec3 lastLocalTranslation = glm::vec3(0.0f);
+        glm::quat lastLocalRotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        glm::vec3 lastLocalScale = glm::vec3(1.0f);
+        uint64_t worldVersion = 0;
+        bool hasCachedWorld = false;
+
         TransformComponent() = default;
 
         COMPONENT_CLASS_TYPE(CompType_Transform)
@@ -647,6 +655,9 @@ namespace ignite
 
         // ==== RUNTIME DATA ====
         std::vector<Mesh_GPUData> cachedInstanceTransforms; // cached transforms per sub-mesh instance
+        uint64_t cachedWorldVersion = 0;
+        AssetHandle cachedMeshHandle = AssetHandle(0);
+        bool hasCachedBounds = false;
 
         AssetHandle GetMaterialOverride(size_t submeshIndex) const
         {

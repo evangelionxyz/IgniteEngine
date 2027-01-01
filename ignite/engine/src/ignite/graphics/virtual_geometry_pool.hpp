@@ -54,6 +54,7 @@ namespace ignite
         uint64_t GetPoolGeneration() const { return m_PoolGeneration; }
         uint32_t GetTotalClusterCount() const { return static_cast<uint32_t>(m_ClusterHeaderPool.count); }
         uint32_t GetTotalVertexCount() const { return static_cast<uint32_t>(m_VertexPool.count); }
+        uint64_t GetAllocatedVRAMBytes() const;
 
     private:
         struct DevicePoolBuffer

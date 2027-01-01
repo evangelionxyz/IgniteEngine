@@ -101,7 +101,7 @@ mod tests {
         assert_eq!(size_of::<IgniteSCGISettings>(), 48);
         assert_eq!(size_of::<IgniteVGeomSettings>(), 32);
         assert_eq!(size_of::<IgniteGpuPassTiming>(), 72);
-        assert_eq!(size_of::<IgniteRenderStats>(), 1232);
+        assert_eq!(size_of::<IgniteRenderStats>(), 2416);
         assert_eq!(size_of::<IgniteEngineStatus>(), 148);
         assert_eq!(size_of::<IgniteGIStatus>(), 20);
         assert_eq!(size_of::<IgnitePrefabIsolation>(), 132);

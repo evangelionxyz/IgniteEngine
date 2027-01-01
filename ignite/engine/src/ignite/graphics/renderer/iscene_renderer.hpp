@@ -424,6 +424,7 @@ namespace ignite
         std::unordered_map<AssetResolveKey, WeakRef<Asset>, AssetResolveKeyHash> m_ResolvedAssetsCache;
         std::mutex m_DirtyResolvedAssetsMutex;
         std::unordered_set<AssetHandle> m_DirtyResolvedHandles;
+        std::atomic<bool> m_HasDirtyResolvedAssets{ false };
         SignalToken m_AssetChangeSignalToken = kInvalidSignalToken;
 
         WorldEnvironment *m_WorldEnvironment = nullptr;

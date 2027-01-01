@@ -83,17 +83,25 @@ namespace ignite
                     return;
                 std::lock_guard<std::mutex> lock(m_DirtyResolvedAssetsMutex);
                 m_DirtyResolvedHandles.insert(signal.handle);
+                m_HasDirtyResolvedAssets.store(true, std::memory_order_release);
             });
     }
 
     void ISceneRenderer::DrainDirtyResolvedAssets()
     {
+        if (!m_HasDirtyResolvedAssets.load(std::memory_order_acquire))
+            return;
+
         std::unordered_set<AssetHandle> dirty;
         {
             std::lock_guard<std::mutex> lock(m_DirtyResolvedAssetsMutex);
             if (m_DirtyResolvedHandles.empty())
+            {
+                m_HasDirtyResolvedAssets.store(false, std::memory_order_release);
                 return;
+            }
             dirty.swap(m_DirtyResolvedHandles);
+            m_HasDirtyResolvedAssets.store(false, std::memory_order_release);
         }
 
         for (auto it = m_ResolvedAssetsCache.begin(); it != m_ResolvedAssetsCache.end();)

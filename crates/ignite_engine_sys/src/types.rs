@@ -221,6 +221,13 @@ pub struct IgniteRenderStats {
     pub pointLights2D: u32,
     pub timingCount: u32,
     pub timings: [IgniteGpuPassTiming; 16],
+    pub totalCpuMs: f64,
+    pub vgeomPoolBytes: u64,
+    pub visibleStaticMeshes: u32,
+    pub totalStaticMeshes: u32,
+    pub vgeomCandidateClusters: u32,
+    pub cpuTimingCount: u32,
+    pub cpuTimings: [IgniteGpuPassTiming; 16],
 }
 
 impl Default for IgniteRenderStats {
@@ -242,6 +249,13 @@ impl Default for IgniteRenderStats {
             pointLights2D: 0,
             timingCount: 0,
             timings: [IgniteGpuPassTiming::default(); 16],
+            totalCpuMs: 0.0,
+            vgeomPoolBytes: 0,
+            visibleStaticMeshes: 0,
+            totalStaticMeshes: 0,
+            vgeomCandidateClusters: 0,
+            cpuTimingCount: 0,
+            cpuTimings: [IgniteGpuPassTiming::default(); 16],
         }
     }
 }
