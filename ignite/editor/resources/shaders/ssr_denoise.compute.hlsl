@@ -101,7 +101,7 @@ void main(uint3 DTid : SV_DispatchThreadID)
             float nd = saturate(dot(sn, centerN));
             float nd2 = nd * nd;
             float nd4 = nd2 * nd2;
-            float wNormal = nd4 * nd4;
+            float wNormal = nd2 * nd2; // nd^4: nd^8 rejected most neighbours on curved meshes at half-res
             float w = wSpatial * wDepth * wNormal;
 
             // Karis luma weight suppresses single-pixel HDR specular spikes without darkening valid hits.
@@ -158,7 +158,10 @@ void main(uint3 DTid : SV_DispatchThreadID)
                 {
                     prevSSR.rgb = lerp(prevSSR.rgb, spatialSSR.rgb, 0.5f);
                 }
-                prevSSR.a = clamp(prevSSR.a, minAlpha, maxAlpha);
+                // Only clamp alpha history when the 3x3 neighbourhood produced a valid range; otherwise
+                // min(1)/max(0) initial values make clamp() collapse the history alpha to 0.
+                if (maxAlpha >= minAlpha)
+                    prevSSR.a = clamp(prevSSR.a, minAlpha, maxAlpha);
 
                 float motionPx = length((prevUV - centerUV) * float2(halfRes));
                 float blendAlpha = lerp(0.12f, 0.60f, saturate(motionPx * 0.25f));

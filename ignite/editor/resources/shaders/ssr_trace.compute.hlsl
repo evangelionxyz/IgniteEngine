@@ -94,8 +94,11 @@ void main(uint3 DTid : SV_DispatchThreadID)
     float3 V = normalize(-posVS);
     float3 R = normalize(reflect(-V, normalVS));
 
-    // Rays pointing strongly toward the camera rarely find valid screen-space hits.
-    float backwardFade = 1.0f - smoothstep(0.35f, 0.85f, R.z);
+    // Rays pointing straight back at the camera cannot hit anything visible in the depth buffer, but
+    // surfaces that face the camera (helmets, spheres) still have most of their reflection vectors with
+    // R.z well above 0.35. The old 0.35..0.85 window killed nearly the whole visible surface and left the
+    // probe/IBL fallback only. Only fade the truly camera-aligned rays.
+    float backwardFade = 1.0f - smoothstep(0.72f, 0.985f, R.z);
     if (backwardFade <= 0.001f)
     {
         u_OutSSR[DTid.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -115,10 +118,10 @@ void main(uint3 DTid : SV_DispatchThreadID)
         maxDist = min(maxDist, distToNear);
     }
 
-    // Push start slightly off the surface along normal + reflection direction to prevent
-    // immediate self-intersection on curved geometry (e.g., spheres).
-    float startBias = max(0.05f, startLinearZ * 0.012f);
-    float3 startVS = posVS + normalVS * startBias + R * startBias;
+    // Small push off the surface. The previous 0.05 m + 0.012*z applied along BOTH the normal and the
+    // reflection ray (~0.1 m at 1 m) which skipped close occluders and made contact reflections vanish.
+    float startBias = max(0.015f, startLinearZ * 0.004f);
+    float3 startVS = posVS + normalVS * startBias;
     float3 endVS = startVS + R * maxDist;
 
     float3 startSS = ProjectViewToScreen(startVS);
@@ -268,7 +271,12 @@ void main(uint3 DTid : SV_DispatchThreadID)
     // Smooth edge & distance fade near screen borders and max ray length.
     float2 edgeDist = min(hitSS.xy, 1.0f - hitSS.xy);
     float edgeFade = saturate(min(edgeDist.x, edgeDist.y) / 0.10f);
-    float distFade = 1.0f - smoothstep(maxT * 0.75f, maxT, hitT);
+    // Fade by WORLD-space hit distance. The previous fade used the screen-space ray parameter
+    // (hitT / maxT), but perspective compresses distant geometry toward the far end of the screen-space
+    // segment, so any wall more than a few metres behind the reflector sat inside the 0.75..1.0 fade zone
+    // and was faded to (almost) nothing. That made only the sky/probe fallback visible.
+    float hitDist = length(hitVS - posVS);
+    float distFade = 1.0f - smoothstep(maxDist * 0.6f, maxDist, hitDist);
     float confidence = saturate(edgeFade * distFade * backwardFade);
 
     u_OutSSR[DTid.xy] = float4(radiance, confidence);
