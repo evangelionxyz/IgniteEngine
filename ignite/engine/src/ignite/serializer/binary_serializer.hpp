@@ -430,67 +430,67 @@ namespace ignite
 #endif
         }
 
-        static std::vector<std::byte> SerializeMaterial(const Ref<Material> &mat, const std::filesystem::path &filepath)
+        static std::vector<std::byte> WriteIgniteBinaryAtomic(
+            const std::filesystem::path &filepath,
+            AssetType type,
+            AssetHandle handle,
+            const std::vector<std::byte> &payload,
+            uint16_t formatVersion = 1,
+            uint32_t flags = IGN_ASSET_FLAG_NONE)
         {
-            std::vector<std::byte> buffer;
+            IgniteAssetHeader hdr = MakeAssetHeader(type, handle, formatVersion, flags);
+            hdr.payloadOffset = sizeof(IgniteAssetHeader);
+            hdr.payloadSize = static_cast<uint64_t>(payload.size());
+            hdr.uncompressedSize = static_cast<uint64_t>(payload.size());
+            hdr.payloadChecksum = payload.empty() ? 0u : ComputeCRC32(payload.data(), payload.size());
 
-            // Write name
-            uint32_t strSize = 0;
-            AppendString(buffer, mat->name, strSize);
+            std::vector<std::byte> fileBuffer(sizeof(IgniteAssetHeader) + payload.size());
+            std::memcpy(fileBuffer.data(), &hdr, sizeof(IgniteAssetHeader));
+            if (!payload.empty())
+                std::memcpy(fileBuffer.data() + sizeof(IgniteAssetHeader), payload.data(), payload.size());
 
-            MaterialType matType = mat->GetType();
-            AppendRaw(buffer, matType);
-
-            AppendRaw(buffer, mat->baseColorTextureHandle);
-            AppendRaw(buffer, mat->emissiveTextureHandle);
-            AppendRaw(buffer, mat->metallicTextureHandle);
-            AppendRaw(buffer, mat->roughnessTextureHandle);
-            AppendRaw(buffer, mat->normalTextureHandle);
-            AppendRaw(buffer, mat->occlusionTextureHandle);
-
-            AppendRaw(buffer, mat->gpuData);
-
-            // Write to file
-            std::ofstream of(filepath, std::ios::binary);
-            of.write(reinterpret_cast<const char *>(buffer.data()), buffer.size());
-            of.close();
-
-            return buffer;
-        }
-
-        static Ref<Material> DeserializeMaterial(const std::filesystem::path &filepath)
-        {
-            Ref<Material> mat = CreateRef<Material>();
-            std::ifstream inFile(filepath, std::ios::binary);
-
-            if (!inFile)
+            if (!filepath.empty())
             {
-                LOG_ASSERT("Filed does not exists {0}", filepath.generic_string());
-                return nullptr;
+                std::error_code ec;
+                if (filepath.has_parent_path())
+                    std::filesystem::create_directories(filepath.parent_path(), ec);
+
+                std::filesystem::path tempPath = filepath;
+                tempPath += ".tmp";
+                {
+                    std::ofstream of(tempPath, std::ios::binary | std::ios::trunc);
+                    if (of.is_open())
+                    {
+                        of.write(reinterpret_cast<const char *>(fileBuffer.data()), static_cast<std::streamsize>(fileBuffer.size()));
+                        of.flush();
+                    }
+                }
+                std::filesystem::rename(tempPath, filepath, ec);
+                if (ec)
+                {
+                    std::error_code rmEc;
+                    std::filesystem::remove(filepath, rmEc);
+                    ec.clear();
+                    std::filesystem::rename(tempPath, filepath, ec);
+                    if (ec)
+                    {
+                        std::filesystem::remove(tempPath, rmEc);
+                    }
+                }
             }
 
-            // Read name
-            uint32_t nameSize = 0;
-            ReadRaw(inFile, &nameSize);
+            return fileBuffer;
+        }
 
-            mat->name = ReadString(inFile, nameSize);
-
-            // Read type
-            MaterialType matType;
-            ReadRaw(inFile, &matType);
-            mat->SetType(matType);
-
-            ReadRaw(inFile, &mat->baseColorTextureHandle);
-            ReadRaw(inFile, &mat->emissiveTextureHandle);
-            ReadRaw(inFile, &mat->metallicTextureHandle);
-            ReadRaw(inFile, &mat->roughnessTextureHandle);
-            ReadRaw(inFile, &mat->normalTextureHandle);
-            ReadRaw(inFile, &mat->occlusionTextureHandle);
-
-            ReadRaw(inFile, &mat->gpuData);
-
-            inFile.close();
-            return mat;
+        static bool ReadAndValidateHeader(std::ifstream &inFile, AssetType expectedType, IgniteAssetHeader &outHeader)
+        {
+            outHeader = {};
+            if (!ReadRaw(inFile, &outHeader, sizeof(IgniteAssetHeader)))
+                return false;
+            if (!ValidateAssetHeader(outHeader, expectedType))
+                return false;
+            inFile.seekg(static_cast<std::streamoff>(outHeader.payloadOffset), std::ios::beg);
+            return !inFile.fail();
         }
 
         static bool CompressBytesZlib(const void *src, size_t srcSize, std::vector<std::byte> &outCompressed)
@@ -1444,11 +1444,8 @@ namespace ignite
                 }
             }
 
-            std::ofstream of(filepath, std::ios::binary);
-            of.write(reinterpret_cast<const char *>(buffer.data()), buffer.size());
-            of.close();
-
-            return buffer;
+            constexpr AssetType kMeshType = SkeletalMeshVertex<VertexType_T> ? AssetType::SkeletalMesh : AssetType::StaticMesh;
+            return WriteIgniteBinaryAtomic(filepath, kMeshType, mesh->handle, buffer, 1, IGN_ASSET_FLAG_NONE);
         }
 
         template<typename MeshType_T, MeshVertex VertexType_T>
@@ -1461,7 +1458,15 @@ namespace ignite
                 return nullptr;
             }
 
+            constexpr AssetType kMeshType = SkeletalMeshVertex<VertexType_T> ? AssetType::SkeletalMesh : AssetType::StaticMesh;
+            IgniteAssetHeader hdr{};
+            if (!ReadAndValidateHeader(inFile, kMeshType, hdr))
+            {
+                return nullptr;
+            }
+
             Ref<MeshType_T> mesh = MeshType_T::Create();
+            mesh->handle = AssetHandle(hdr.assetHandle);
 
             uint32_t meshCount = 0;
             ReadRaw(inFile, &meshCount);
@@ -1961,24 +1966,26 @@ namespace ignite
                 AppendRaw(buffer, ns.endTime);
             }
 
-            // Write to file
-            std::ofstream of(filepath, std::ios::binary);
-            of.write(reinterpret_cast<const char *>(buffer.data()), buffer.size());
-            of.close();
-
-            return buffer;
+            return WriteIgniteBinaryAtomic(filepath, AssetType::SkeletalAnimation, anim->handle, buffer, 1, IGN_ASSET_FLAG_NONE);
         }
 
         static Ref<SkeletalAnimation> DeserializeSkeletalAnimation(const std::filesystem::path &filepath)
         {
-            Ref<SkeletalAnimation> anim = CreateRef<SkeletalAnimation>();
-
             std::ifstream inFile(filepath, std::ios::binary);
 
             if (!inFile)
             {
                 throw std::runtime_error("Cannot open animation file " + filepath.string());
             }
+
+            IgniteAssetHeader hdr{};
+            if (!ReadAndValidateHeader(inFile, AssetType::SkeletalAnimation, hdr))
+            {
+                return nullptr;
+            }
+
+            Ref<SkeletalAnimation> anim = CreateRef<SkeletalAnimation>();
+            anim->handle = AssetHandle(hdr.assetHandle);
 
             // read animation duration and ticks per second
             ReadRaw(inFile, &anim->duration);
@@ -2262,18 +2269,11 @@ namespace ignite
                 AppendRaw(buffer, ds);
             }
 
-            // Write to file
-            std::ofstream of(filepath, std::ios::binary);
-            of.write(reinterpret_cast<const char *>(buffer.data()), buffer.size());
-            of.close();
-
-            return buffer;
+            return WriteIgniteBinaryAtomic(filepath, AssetType::Skeleton, skeleton->handle, buffer, 1, IGN_ASSET_FLAG_NONE);
         }
 
         static Ref<Skeleton> DeserializeSkeleton(const std::filesystem::path &filepath)
         {
-            Ref<Skeleton> skeleton = CreateRef<Skeleton>();
-
             std::ifstream inFile(filepath, std::ios::binary);
 
             if (!inFile)
@@ -2281,9 +2281,18 @@ namespace ignite
                 throw std::runtime_error("Cannot open skeleton file " + filepath.string());
             }
 
+            IgniteAssetHeader hdr{};
+            if (!ReadAndValidateHeader(inFile, AssetType::Skeleton, hdr))
+            {
+                return nullptr;
+            }
+
+            Ref<Skeleton> skeleton = CreateRef<Skeleton>();
+            skeleton->handle = AssetHandle(hdr.assetHandle);
+
             // read joint count
             uint32_t jointCount = 0;
-            if (!ReadRaw(inFile, &jointCount) && !HasRemainingBytes(inFile, jointCount * sizeof(DiskJoint)))
+            if (!ReadRaw(inFile, &jointCount) || !HasRemainingBytes(inFile, jointCount * sizeof(DiskJoint)))
             {
                 throw std::runtime_error("Corrupt file: invalid joint count");
             }

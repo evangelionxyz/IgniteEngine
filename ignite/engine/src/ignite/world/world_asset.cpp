@@ -6,7 +6,6 @@
 #include "ignite/serializer/serializer.hpp"
 
 #include <cmath>
-#include <fstream>
 #include <limits>
 #include <unordered_set>
 
@@ -172,23 +171,9 @@ namespace ignite
         serializer.EndMap();
         serializer.EndMap();
 
-        std::ofstream outFile(filepath, std::ios::out | std::ios::trunc);
-        if (!outFile.is_open())
-        {
-            LOG_ERROR("[WorldAsset] Could not open World file for writing: {}", filepath.generic_string());
-            return false;
-        }
-        outFile << serializer.GetRoot().dump(4);
-        outFile.flush();
-        if (!outFile)
+        if (!serializer.SerializeBinary(AssetType::World, handle, static_cast<uint16_t>(kCurrentFormatVersion), true))
         {
             LOG_ERROR("[WorldAsset] Failed to write World file: {}", filepath.generic_string());
-            return false;
-        }
-        outFile.close();
-        if (!outFile)
-        {
-            LOG_ERROR("[WorldAsset] Failed to close World file: {}", filepath.generic_string());
             return false;
         }
 

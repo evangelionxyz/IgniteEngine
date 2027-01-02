@@ -3,6 +3,9 @@
 pub mod components;
 pub use components::*;
 
+use crate::asset::{
+    decode_igna_cbor_bytes, encode_igna_cbor_bytes, is_ignite_binary_bytes, type_magic, AssetType,
+};
 use crate::ecs::{EntityId, Scene, ScriptComponent, TransformComponent};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -246,16 +249,37 @@ impl SceneFile {
     }
 
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self, std::io::Error> {
-        let content = fs::read_to_string(path)?;
-        Self::from_json(&content)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        let bytes = fs::read(path)?;
+        if is_ignite_binary_bytes(&bytes) {
+            let (hdr, value) = decode_igna_cbor_bytes(&bytes)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            hdr.validate(AssetType::Scene)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            serde_json::from_value(value)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        } else {
+            serde_json::from_slice(&bytes)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        }
     }
 
     pub fn to_file<P: AsRef<Path>>(&self, path: P) -> Result<(), std::io::Error> {
-        let content = self
-            .to_json_pretty()
+        let value = serde_json::to_value(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        fs::write(path, content)
+        let bytes = encode_igna_cbor_bytes(
+            AssetType::Scene,
+            type_magic(AssetType::Scene),
+            0,
+            &value,
+            true,
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        if let Some(parent) = path.as_ref().parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        fs::write(path, bytes)
     }
 
     /// Converts this SceneFile into a runtime scene instance.
@@ -482,9 +506,8 @@ mod tests {
     fn test_deserialize_test_scene_file() {
         // Find Test_Scene.ixscene path relative to crate or repo
         let candidates = [
-            "../../ignite/test/test-resources/Test_Scene.ixscene",
-            "ignite/test/test-resources/Test_Scene.ixscene",
-            "test-resources/Test_Scene.ixscene",
+            "../../projects/TestProjects/CoreFixtures/Test_Scene.ixscene",
+            "projects/TestProjects/CoreFixtures/Test_Scene.ixscene",
         ];
 
         let path = candidates
@@ -589,5 +612,26 @@ mod tests {
         assert!(hierarchy_json.starts_with('['));
         assert!(hierarchy_json.contains("\"Box A\""));
         assert!(hierarchy_json.contains("\"Main Camera\""));
+    }
+
+    #[test]
+    fn test_scene_file_igna_roundtrip() {
+        let mut scene = SceneFile::new(4096);
+        scene.scene.entities.push(EntitySerial {
+            id: EntityId(16854569830308731307),
+            name: "Box A".to_string(),
+            transform: Some(TransformComponentSerial::default()),
+            ..Default::default()
+        });
+
+        let path = std::env::temp_dir().join("ignite_test_scene_roundtrip.ixscene");
+        scene.to_file(&path).unwrap();
+        let raw = fs::read(&path).unwrap();
+        assert!(is_ignite_binary_bytes(&raw));
+        assert_eq!(&raw[4..8], b"SCEN");
+
+        let loaded = SceneFile::from_file(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        assert_eq!(loaded, scene);
     }
 }

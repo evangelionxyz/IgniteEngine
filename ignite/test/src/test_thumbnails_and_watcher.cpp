@@ -484,16 +484,22 @@ TEST(ThumbnailsAndWatcher, ReadingPreexistingAssetsDoesNotTriggerSpuriousHotRelo
 
     FileWatcher::SetDebounceMs(50);
 
-    // Write a pre-existing material file BEFORE starting the project watcher, then restart watchers.
+    // Stop watchers BEFORE writing the pre-existing material file so the atomic .tmp->rename
+    // event never arrives after StartProjectAssetWatchers begins watching.
+    am->Reset();
+
     const std::filesystem::path matPath = project->GetAssetDirectory() / "Preexisting.ixmat";
+    std::error_code ec;
+    std::filesystem::remove(matPath, ec);
     {
         Ref<Material> mat = CreateRef<Material>();
         mat->name = "Preexisting";
         ASSERT_TRUE(mat->Serialize(matPath));
     }
 
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
     // Re-attach project so StartProjectAssetWatchers sees the file as pre-existing
-    am->Reset();
     am->SetActiveProject(project);
 
     const AssetHandle matHandle = AssetHandle();

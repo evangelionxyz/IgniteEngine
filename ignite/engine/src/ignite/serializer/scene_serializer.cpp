@@ -137,12 +137,13 @@ namespace ignite
         sr.EndMap(); // END
 
 #endif
-        sr.Serialize();
-
-        // Scene should be not dirty
-        m_Scene->SetDirtyFlag(false);
-
-        return true;
+        const bool ok = sr.SerializeBinary(AssetType::Scene, m_Scene ? m_Scene->handle : AssetHandle(0), 1, true);
+        if (ok)
+        {
+            // Scene should be not dirty
+            m_Scene->SetDirtyFlag(false);
+        }
+        return ok;
     }
 
     Ref<Scene> SceneSerializer::Deserialize(const std::filesystem::path &filepath, Project *project)

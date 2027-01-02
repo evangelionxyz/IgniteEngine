@@ -747,8 +747,18 @@ impl ContentBrowserPanel {
                 if !clean.is_empty() {
                     if let Some(parent) = path.parent() {
                         let dst = parent.join(clean);
-                        if std::fs::rename(&path, &dst).is_ok() {
-                            engine.borrow().asset_manager_refresh();
+                        let renamed = {
+                            let eng = engine.borrow();
+                            if eng.is_initialized() {
+                                eng.rename_path(&path, &dst)
+                            } else if std::fs::rename(&path, &dst).is_ok() {
+                                eng.asset_manager_refresh();
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if renamed {
                             *needs_rescan.borrow_mut() = true;
                             notify_editor_views(EditorViewKind::ContentBrowser, cx);
                             notify_editor_views(EditorViewKind::AssetRegistry, cx);

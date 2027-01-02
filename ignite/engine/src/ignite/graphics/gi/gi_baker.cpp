@@ -11,6 +11,7 @@
 #include "ignite/scene/entity.hpp"
 #include "ignite/scene/component.hpp"
 #include "ignite/asset/asset_manager.hpp"
+#include "ignite/graphics/objects/mesh.hpp"
 #include "ignite/project/project.hpp"
 #include "ignite/core/string_utils.hpp"
 
@@ -160,6 +161,23 @@ namespace ignite
                 for (const AssetHandle matHandle : mesh->materialOverrides)
                 {
                     AppendBytes(record.bytes, static_cast<uint64_t>(matHandle));
+                }
+                if (AssetManager *am = AssetManager::GetInstance())
+                {
+                    if (Ref<Asset> rawAsset = am->TryGetAsset(mesh->handle))
+                    {
+                        if (auto staticMesh = std::dynamic_pointer_cast<StaticMesh>(rawAsset))
+                        {
+                            const auto &instances = staticMesh->GetMeshInstances();
+                            const uint32_t instCount = static_cast<uint32_t>(instances.size());
+                            AppendBytes(record.bytes, instCount);
+                            for (const auto &inst : instances)
+                            {
+                                const uint64_t matId = inst ? static_cast<uint64_t>(inst->GetMaterialAssetHandle()) : 0ULL;
+                                AppendBytes(record.bytes, matId);
+                            }
+                        }
+                    }
                 }
             }
 

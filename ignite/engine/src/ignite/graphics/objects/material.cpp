@@ -258,11 +258,13 @@ namespace ignite
         }
         sr.EndMap();
 
-        SetReadyFlag(true);
-        SetDirtyFlag(false);
-
-        sr.Serialize(filepath);
-        return true;
+        const bool ok = sr.SerializeBinary(filepath, AssetType::Material, handle, 1, true);
+        if (ok)
+        {
+            SetReadyFlag(true);
+            SetDirtyFlag(false);
+        }
+        return ok;
     }
 
     Ref<Material> Material::Deserialize(const std::filesystem::path &filepath)

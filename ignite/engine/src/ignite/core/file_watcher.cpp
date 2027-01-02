@@ -256,8 +256,18 @@ namespace ignite
             std::lock_guard lock(state.mutex);
 
             auto dirIt = state.directories.find(sub->directoryKey);
-            if (dirIt == state.directories.end())
+            const bool isNewDirectoryWatch = (dirIt == state.directories.end());
+            if (isNewDirectoryWatch)
             {
+                const std::string dirPrefix = (sub->directoryKey == "/") ? "/" : (sub->directoryKey + "/");
+                for (auto pendingIt = state.pending.begin(); pendingIt != state.pending.end(); )
+                {
+                    if (pendingIt->first == sub->directoryKey || pendingIt->first.rfind(dirPrefix, 0) == 0)
+                        pendingIt = state.pending.erase(pendingIt);
+                    else
+                        ++pendingIt;
+                }
+
                 DirectoryWatch directoryWatch;
                 directoryWatch.startedAt = fs::file_time_type::clock::now();
                 try
@@ -281,7 +291,10 @@ namespace ignite
             // Baseline for the "did the file really change" check (both single-file and directory watches)
             for (const auto &[fpKey, fp] : initialFingerprints)
             {
-                state.lastFingerprints.try_emplace(fpKey, fp);
+                if (isNewDirectoryWatch)
+                    state.lastFingerprints.insert_or_assign(fpKey, fp);
+                else
+                    state.lastFingerprints.try_emplace(fpKey, fp);
             }
 
             sub->token = ++state.lastToken;
@@ -326,6 +339,15 @@ namespace ignite
             {
                 watcherToDestroy = std::move(dirIt->second.watcher);
                 state.directories.erase(dirIt);
+
+                const std::string dirPrefix = (sub->directoryKey == "/") ? "/" : (sub->directoryKey + "/");
+                for (auto pendingIt = state.pending.begin(); pendingIt != state.pending.end(); )
+                {
+                    if (pendingIt->first == sub->directoryKey || pendingIt->first.rfind(dirPrefix, 0) == 0)
+                        pendingIt = state.pending.erase(pendingIt);
+                    else
+                        ++pendingIt;
+                }
             }
 
             if (!sub->isDirectory)

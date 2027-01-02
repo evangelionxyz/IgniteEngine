@@ -492,6 +492,8 @@ TEST(SCGIGPUPipelineTests, CardCaptureGlobalSDFAndDebugViews)
     sceneRenderer.reset();
     scene.reset();
     project->SetActiveScene(nullptr);
+    assetManager->Reset();
+    ignite::Texture::ClearRetiredStagingBuffers(0, true);
     project.reset();
     ignite::Project::CloseActive();
     std::filesystem::remove_all(tempDir, ec);
@@ -1152,6 +1154,8 @@ TEST(SCGIGPUPipelineTests, NonZeroBounceRadiancePointLightAndSun)
     sceneRenderer.reset();
     scene.reset();
     project->SetActiveScene(nullptr);
+    assetManager->Reset();
+    ignite::Texture::ClearRetiredStagingBuffers(0, true);
     project.reset();
     ignite::Project::CloseActive();
     std::filesystem::remove_all(tempDir, ec);
@@ -1209,7 +1213,7 @@ TEST(SCGIGPUPipelineTests, RealSCGITestSceneAndDebugReadback)
     camera.fov = 55.0f;
     camera.nearPlane = 0.1f;
     camera.farPlane = 200.0f;
-    camera.position = glm::vec3(0.36f, 2.25f, -5.2f);
+    camera.position = glm::vec3(0.36f, 2.25f, 8.2f);
     camera.SetView(glm::lookAt(camera.position, glm::vec3(0.36f, 2.0f, 1.8f), glm::vec3(0.0f, 1.0f, 0.0f)));
     camera.UpdateProjection(kWidth, kHeight);
 
@@ -1601,6 +1605,8 @@ TEST(SCGIGPUPipelineTests, RealSCGITestSceneAndDebugReadback)
     sceneRenderer.reset();
     scene.reset();
     project->SetActiveScene(nullptr);
+    assetManager->Reset();
+    ignite::Texture::ClearRetiredStagingBuffers(0, true);
     project.reset();
     ignite::Project::CloseActive();
 }
@@ -2066,6 +2072,8 @@ TEST(SCGIGPUPipelineTests, RealSponzaDefaultSceneReadback)
     sceneRenderer.reset();
     scene.reset();
     project->SetActiveScene(nullptr);
+    assetManager->Reset();
+    ignite::Texture::ClearRetiredStagingBuffers(0, true);
     project.reset();
     ignite::Project::CloseActive();
 }
@@ -2445,8 +2453,16 @@ TEST(SCGIGPUPipelineTests, SponzaCameraMoveAndLightToggle)
         EXPECT_GT(allocRatio, 0.90f);
     }
 
-    // 3. Toggle Directional Light OFF via RenderingComponent::visible = false
+    // 3. Toggle Directional & Point Lights OFF so zero-light check truly has no live lights
     ASSERT_NE(scene->registry, nullptr);
+    std::vector<std::pair<entt::entity, bool>> savedPointLights;
+    {
+        auto pv = scene->registry->view<ignite::PointLightComponent>();
+        for (entt::entity e : pv)
+        {
+            savedPointLights.emplace_back(e, pv.get<ignite::PointLightComponent>(e).enabled);
+        }
+    }
     auto setDirLightVisible = [&](bool vis)
     {
         auto lv = scene->registry->view<ignite::DirectionalLightComponent>();
@@ -2454,6 +2470,13 @@ TEST(SCGIGPUPipelineTests, SponzaCameraMoveAndLightToggle)
         {
             auto &rc = scene->registry->get_or_emplace<ignite::RenderingComponent>(e);
             rc.visible = vis;
+        }
+        for (const auto &[e, wasEnabled] : savedPointLights)
+        {
+            if (scene->registry->valid(e) && scene->registry->all_of<ignite::PointLightComponent>(e))
+            {
+                scene->registry->get<ignite::PointLightComponent>(e).enabled = vis ? wasEnabled : false;
+            }
         }
     };
 
@@ -2605,6 +2628,8 @@ TEST(SCGIGPUPipelineTests, SponzaCameraMoveAndLightToggle)
     sceneRenderer.reset();
     scene.reset();
     project->SetActiveScene(nullptr);
+    assetManager->Reset();
+    ignite::Texture::ClearRetiredStagingBuffers(0, true);
     project.reset();
     ignite::Project::CloseActive();
 }
@@ -2687,6 +2712,7 @@ TEST(SCGIGPUPipelineTests, SponzaMaskedPolesAndBackCorridorSmoothness)
         camera.UpdateProjection(kWidth, kHeight);
     };
 
+    setCam(startPos, startFwd);
     Ref<ignite::SceneRenderer> sceneRenderer = CreateRef<ignite::SceneRenderer>();
     sceneRenderer->SetActiveScene(scene);
     auto &rs = sceneRenderer->sceneRenderSettings;
@@ -2904,6 +2930,8 @@ TEST(SCGIGPUPipelineTests, SponzaMaskedPolesAndBackCorridorSmoothness)
     sceneRenderer.reset();
     scene.reset();
     project->SetActiveScene(nullptr);
+    assetManager->Reset();
+    ignite::Texture::ClearRetiredStagingBuffers(0, true);
     project.reset();
     ignite::Project::CloseActive();
 }

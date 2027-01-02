@@ -195,11 +195,17 @@ namespace ignite
         Serialize();
     }
 
-    bool Serializer::SerializeBinary(AssetType type, AssetHandle handle, uint16_t formatVersion, bool compress) const
+    bool Serializer::SerializeBinaryWithMagic(const char typeMagic[4], AssetType type, AssetHandle handle, uint16_t formatVersion, bool compress) const
     {
         if (m_Filepath.empty())
         {
             LOG_ERROR("[Serializer] SerializeBinary called with empty filepath");
+            return false;
+        }
+
+        if (!typeMagic)
+        {
+            LOG_ERROR("[Serializer] SerializeBinaryWithMagic called with null typeMagic");
             return false;
         }
 
@@ -235,6 +241,7 @@ namespace ignite
         }
 
         IgniteAssetHeader hdr = MakeAssetHeader(type, handle, formatVersion, flags);
+        std::memcpy(hdr.typeMagic, typeMagic, 4);
         hdr.payloadOffset = sizeof(IgniteAssetHeader);
         hdr.payloadSize = static_cast<uint64_t>(payload->size());
         hdr.uncompressedSize = static_cast<uint64_t>(cbor.size());
@@ -253,6 +260,17 @@ namespace ignite
 
         LOG_INFO("[Serializer] Serialized binary IGNA ({}) to {}", std::string(hdr.typeMagic, 4), m_Filepath.string());
         return true;
+    }
+
+    bool Serializer::SerializeBinaryWithMagic(const std::filesystem::path &filepath, const char typeMagic[4], AssetType type, AssetHandle handle, uint16_t formatVersion, bool compress)
+    {
+        m_Filepath = filepath;
+        return SerializeBinaryWithMagic(typeMagic, type, handle, formatVersion, compress);
+    }
+
+    bool Serializer::SerializeBinary(AssetType type, AssetHandle handle, uint16_t formatVersion, bool compress) const
+    {
+        return SerializeBinaryWithMagic(GetAssetTypeMagic(type), type, handle, formatVersion, compress);
     }
 
     bool Serializer::SerializeBinary(const std::filesystem::path &filepath, AssetType type, AssetHandle handle, uint16_t formatVersion, bool compress)

@@ -331,7 +331,7 @@ static float3 SampleIrradianceVolumeLeakResistant(float3 worldPos, float3 N, flo
                 float variance = max(abs(moments.y - moments.x * moments.x), 1e-4f);
                 float t = d - moments.x;
                 float cheb = variance / (variance + t * t);
-                w *= max(cheb * cheb * cheb, 0.05f);
+                w *= cheb * cheb * cheb;
             }
         }
 
@@ -399,6 +399,10 @@ static float3 SampleIrradianceVolumeLeakResistant(float3 worldPos, float3 N, flo
         return EvalSHIrradiance(accumSH, unitN);
     }
 
+    if (hasVisAtlas)
+    {
+        return float3(0.0f, 0.0f, 0.0f);
+    }
     return SampleIrradianceVolumeFast(worldPos, N, gi, linSampler, outVolW, outSkyVis);
 }
 

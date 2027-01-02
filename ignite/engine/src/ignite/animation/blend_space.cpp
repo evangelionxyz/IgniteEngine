@@ -289,10 +289,10 @@ namespace ignite
         sr.EndMap();
 
         sr.EndMap();
-        sr.Serialize();
-
-        SetDirtyFlag(false);
-        return true;
+        const bool ok = sr.SerializeBinary(AssetType::BlendSpace, handle, 1, true);
+        if (ok)
+            SetDirtyFlag(false);
+        return ok;
     }
 
     Ref<BlendSpace> BlendSpace::Deserialize(const std::filesystem::path &filepath)

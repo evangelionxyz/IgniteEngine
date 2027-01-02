@@ -3,9 +3,8 @@
 #include "ignite_pch.hpp"
 #include "audio_mixer.hpp"
 
-#include <nlohmann/json.hpp>
+#include "ignite/serializer/serializer.hpp"
 #include <algorithm>
-#include <fstream>
 
 namespace ignite
 {
@@ -413,8 +412,8 @@ namespace ignite
     {
         try
         {
-            nlohmann::json root;
-            nlohmann::json buses = nlohmann::json::object();
+            nlohmann::ordered_json root = nlohmann::ordered_json::object();
+            nlohmann::ordered_json buses = nlohmann::ordered_json::object();
             for (const auto &[name, b] : m_Buses)
             {
                 buses[name] = {
@@ -427,7 +426,7 @@ namespace ignite
             }
             root["buses"] = std::move(buses);
 
-            nlohmann::json snaps = nlohmann::json::object();
+            nlohmann::ordered_json snaps = nlohmann::ordered_json::object();
             for (const auto &[name, s] : m_Snapshots)
             {
                 snaps[name] = {
@@ -438,25 +437,21 @@ namespace ignite
             }
             root["snapshots"] = std::move(snaps);
 
-            std::error_code ec;
-            if (filepath.has_parent_path())
-                std::filesystem::create_directories(filepath.parent_path(), ec);
-            std::ofstream ofs(filepath);
-            if (!ofs.is_open()) return false;
-            ofs << root.dump(2);
-            return true;
+            Serializer sr(filepath);
+            sr.GetRoot() = std::move(root);
+            return sr.SerializeBinary(AssetType::AudioMixer, AssetHandle(0), 1, true);
         }
         catch (...) { return false; }
     }
 
     bool AudioMixer::LoadFromFile(const std::filesystem::path &filepath)
     {
-        std::ifstream ifs(filepath);
-        if (!ifs.is_open()) return false;
+        const JsonNode rootNode = Serializer::Deserialize(filepath);
+        if (!rootNode) return false;
         try
         {
             InitDefaultBuses();
-            const nlohmann::json root = nlohmann::json::parse(ifs);
+            const nlohmann::ordered_json &root = rootNode.GetJson();
             if (root.contains("buses") && root["buses"].is_object())
             {
                 for (auto &[name, v] : root["buses"].items())

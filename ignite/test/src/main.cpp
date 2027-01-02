@@ -514,7 +514,8 @@ public class ActionTest : Entity
     ASSERT_NE(scriptInstance, nullptr);
     scriptInstance->InvokeOnCreate();
 
-    // Release Key
+    // Advance input frame to clear s_KeysPressedThisFrame before releasing Space
+    InputSystem::GetActiveSystem()->ResetMouseDelta();
     InputSystem::GetActiveSystem()->SetKey(Key::Space, false);
     EXPECT_FALSE(InputSystem::IsActionPressed("Jump"));
 

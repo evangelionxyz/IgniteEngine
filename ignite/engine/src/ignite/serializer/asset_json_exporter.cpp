@@ -6,7 +6,9 @@
 
 #include "ignite/core/asset_types.hpp"
 #include "ignite/core/vfs/pack_file_system.hpp"
+#include "ignite/graphics/gi/scgi_types.hpp"
 #include "ignite/graphics/ixtex_format.hpp"
+#include "ignite/graphics/objects/mesh_optimizer.hpp"
 #include "ignite/serializer/binary_serializer.hpp"
 #include "ignite/terrain/terrain.hpp"
 
@@ -550,6 +552,617 @@ namespace ignite
 
             return true;
         }
+
+        nlohmann::json Mat4ArrayToJson(const float m[16])
+        {
+            nlohmann::json arr = nlohmann::json::array();
+            for (int i = 0; i < 16; ++i)
+                arr.push_back(m[i]);
+            return arr;
+        }
+
+        bool ExportMeshAsset(
+            const IgniteAssetHeader &hdr,
+            const std::vector<uint8_t> &fileBytes,
+            bool isSkeletal,
+            nlohmann::json &outDoc,
+            std::string *outError)
+        {
+            if (hdr.payloadOffset > fileBytes.size() || hdr.payloadSize > fileBytes.size() - hdr.payloadOffset)
+            {
+                SetError(outError, "IGNA mesh payload bounds exceed file size");
+                return false;
+            }
+
+            ByteCursor cur{
+                fileBytes.data() + hdr.payloadOffset,
+                static_cast<size_t>(hdr.payloadSize),
+                0
+            };
+
+            uint32_t meshCount = 0;
+            if (!cur.Read(meshCount))
+            {
+                SetError(outError, "Truncated mesh submesh count");
+                return false;
+            }
+
+            const size_t vertexStride =
+                sizeof(glm::vec3) * 4u + sizeof(glm::vec2) + sizeof(glm::vec4)
+                + (isSkeletal ? (sizeof(std::array<uint32_t, VERTEX_MAX_BONES>) + sizeof(std::array<float, VERTEX_MAX_BONES>)) : 0u);
+
+            nlohmann::json submeshesJson = nlohmann::json::array();
+            for (uint32_t i = 0; i < meshCount; ++i)
+            {
+                uint32_t vertexCount = 0, indexCount = 0;
+                if (!cur.Read(vertexCount) || !cur.Read(indexCount))
+                {
+                    SetError(outError, "Truncated submesh counts");
+                    return false;
+                }
+
+                const uint64_t vertBytes64 = static_cast<uint64_t>(vertexCount) * static_cast<uint64_t>(vertexStride);
+                if (vertBytes64 > cur.Remaining())
+                {
+                    SetError(outError, "Truncated submesh vertices");
+                    return false;
+                }
+                const uint32_t verticesCrc = vertBytes64 > 0 ? ComputeCRC32(cur.data + cur.offset, static_cast<size_t>(vertBytes64)) : 0u;
+                cur.Skip(static_cast<size_t>(vertBytes64));
+
+                const uint64_t idxBytes64 = static_cast<uint64_t>(indexCount) * sizeof(uint32_t);
+                if (idxBytes64 > cur.Remaining())
+                {
+                    SetError(outError, "Truncated submesh indices");
+                    return false;
+                }
+                const uint32_t indicesCrc = idxBytes64 > 0 ? ComputeCRC32(cur.data + cur.offset, static_cast<size_t>(idxBytes64)) : 0u;
+                cur.Skip(static_cast<size_t>(idxBytes64));
+
+                std::string name;
+                float localMat[16]{};
+                float globalMat[16]{};
+                int32_t linkedJointIndex = -1;
+                uint64_t materialHandle = 0;
+
+                if (!cur.ReadLengthPrefixedString(name) ||
+                    !cur.Read(localMat) ||
+                    !cur.Read(globalMat) ||
+                    !cur.Read(linkedJointIndex) ||
+                    !cur.Read(materialHandle))
+                {
+                    SetError(outError, "Truncated submesh metadata");
+                    return false;
+                }
+
+                submeshesJson.push_back({
+                    { "globalTransform", Mat4ArrayToJson(globalMat) },
+                    { "index", i },
+                    { "indexCount", indexCount },
+                    { "indicesCRC32", indicesCrc },
+                    { "linkedJointIndex", linkedJointIndex },
+                    { "localTransform", Mat4ArrayToJson(localMat) },
+                    { "materialHandle", materialHandle },
+                    { "name", name },
+                    { "vertexCount", vertexCount },
+                    { "verticesCRC32", verticesCrc },
+                });
+            }
+
+            uint64_t skeletonHandle = 0;
+            uint64_t animatorHandle = 0;
+            if (isSkeletal)
+            {
+                if (!cur.Read(skeletonHandle) || !cur.Read(animatorHandle))
+                {
+                    SetError(outError, "Truncated skeletal mesh handles");
+                    return false;
+                }
+            }
+
+            uint64_t prefabHandle = 0;
+            nlohmann::json hierarchyJson = nlohmann::json::array();
+            nlohmann::json lodSettingsJson = nullptr;
+            bool hasSurfaceCache = false;
+            uint32_t scgiCardCount = 0;
+            bool hasSDF = false;
+            bool hasVirtualGeometry = false;
+
+            constexpr uint32_t kHierarchyMagic = 0x48534D48u; // "HMSH"
+            constexpr uint32_t kMeshLODMagic = 0x444F4C4Du;   // "MLOD"
+
+            uint32_t tailMagic = 0;
+            while (cur.Remaining() >= sizeof(uint32_t) && cur.Read(tailMagic))
+            {
+                if (tailMagic == kHierarchyMagic)
+                {
+                    uint32_t nodeCount = 0;
+                    if (!cur.Read(nodeCount))
+                        break;
+                    for (uint32_t h = 0; h < nodeCount; ++h)
+                    {
+                        std::string hName;
+                        int32_t parentIdx = -1;
+                        float localMat[16]{};
+                        int32_t instIdx = -1;
+                        if (!cur.ReadLengthPrefixedString(hName) || !cur.Read(parentIdx) || !cur.Read(localMat) || !cur.Read(instIdx))
+                            break;
+                        hierarchyJson.push_back({
+                            { "localTransform", Mat4ArrayToJson(localMat) },
+                            { "meshInstanceIndex", instIdx },
+                            { "name", hName },
+                            { "parentIndex", parentIdx },
+                        });
+                    }
+                    cur.Read(prefabHandle);
+                }
+                else if (tailMagic == kMeshLODMagic)
+                {
+                    uint32_t version = 0;
+                    uint8_t autoGen = 1u, optImport = 1u;
+                    uint32_t lodCount = 0;
+                    float lodBias = 0.0f;
+                    int32_t forcedLOD = -1;
+                    uint32_t cfgCount = 0;
+                    if (!cur.Read(version) || version != 1u ||
+                        !cur.Read(autoGen) || !cur.Read(optImport) ||
+                        !cur.Read(lodCount) || !cur.Read(lodBias) || !cur.Read(forcedLOD) ||
+                        !cur.Read(cfgCount))
+                    {
+                        break;
+                    }
+
+                    nlohmann::json levelsJson = nlohmann::json::array();
+                    for (uint32_t c = 0; c < cfgCount; ++c)
+                    {
+                        float targetRatio = 0.0f, screenSizeThreshold = 0.0f, maxError = 0.0f;
+                        uint8_t sloppy = 0u;
+                        if (!cur.Read(targetRatio) || !cur.Read(screenSizeThreshold) || !cur.Read(maxError) || !cur.Read(sloppy))
+                            break;
+                        levelsJson.push_back({
+                            { "allowSloppyFallback", sloppy != 0u },
+                            { "maxError", maxError },
+                            { "screenSizeThreshold", screenSizeThreshold },
+                            { "targetRatio", targetRatio },
+                        });
+                    }
+
+                    lodSettingsJson = {
+                        { "autoGenerateLODs", autoGen != 0u },
+                        { "forcedLOD", forcedLOD },
+                        { "levels", std::move(levelsJson) },
+                        { "lodBias", lodBias },
+                        { "lodCount", lodCount },
+                        { "optimizeOnImport", optImport != 0u },
+                    };
+
+                    uint32_t instCount = 0;
+                    if (!cur.Read(instCount))
+                        break;
+                    for (uint32_t instIdx = 0; instIdx < instCount; ++instIdx)
+                    {
+                        uint32_t extraLodCount = 0;
+                        if (!cur.Read(extraLodCount))
+                            break;
+                        nlohmann::json lodTris = nlohmann::json::array();
+                        for (uint32_t l = 0; l < extraLodCount; ++l)
+                        {
+                            float screenSizeThreshold = 0.0f, targetRatio = 0.0f, maxError = 0.0f, achievedError = 0.0f;
+                            uint8_t sloppy = 0u;
+                            uint32_t lodIndexCount = 0;
+                            if (!cur.Read(screenSizeThreshold) || !cur.Read(targetRatio) || !cur.Read(maxError) ||
+                                !cur.Read(achievedError) || !cur.Read(sloppy) || !cur.Read(lodIndexCount))
+                            {
+                                break;
+                            }
+                            const uint64_t skipBytes = static_cast<uint64_t>(lodIndexCount) * sizeof(uint32_t);
+                            if (skipBytes > cur.Remaining())
+                                break;
+                            cur.Skip(static_cast<size_t>(skipBytes));
+                            lodTris.push_back(lodIndexCount / 3u);
+                        }
+                        if (instIdx < submeshesJson.size())
+                            submeshesJson[instIdx]["lodTriangleCounts"] = std::move(lodTris);
+                    }
+                }
+                else if (tailMagic == kMeshSCGIMagic)
+                {
+                    uint32_t version = 0, payloadBytes = 0;
+                    if (!cur.Read(version) || !cur.Read(payloadBytes) || payloadBytes > cur.Remaining())
+                        break;
+                    const size_t chunkEnd = cur.offset + payloadBytes;
+                    if (version == kMeshSCGIVersion)
+                    {
+                        uint32_t cardCount = 0;
+                        if (cur.Read(cardCount) && static_cast<uint64_t>(cardCount) * sizeof(MeshCardLocalDesc) <= cur.Remaining())
+                        {
+                            hasSurfaceCache = true;
+                            scgiCardCount = cardCount;
+                            cur.Skip(static_cast<size_t>(cardCount) * sizeof(MeshCardLocalDesc));
+                            uint8_t sdfFlag = 0u;
+                            if (cur.Read(sdfFlag) && sdfFlag != 0u)
+                                hasSDF = true;
+                        }
+                    }
+                    cur.offset = chunkEnd;
+                }
+                else if (tailMagic == kMeshVGeomMagic)
+                {
+                    uint32_t version = 0, payloadBytes = 0;
+                    if (!cur.Read(version) || !cur.Read(payloadBytes) || payloadBytes > cur.Remaining())
+                        break;
+                    const size_t chunkEnd = cur.offset + payloadBytes;
+                    if (version == kMeshVGeomVersion)
+                    {
+                        uint32_t instCount = 0;
+                        if (cur.Read(instCount))
+                        {
+                            hasVirtualGeometry = true;
+                            for (uint32_t instIdx = 0; instIdx < instCount; ++instIdx)
+                            {
+                                uint8_t flag = 0u;
+                                if (!cur.Read(flag))
+                                    break;
+                                if (flag == 0u)
+                                    continue;
+                                uint32_t clusterCount = 0, clusterVertCount = 0, clusterTriBytes = 0;
+                                uint32_t maxLodLevel = 0, leafClusterCount = 0;
+                                uint32_t rawBytes = 0, compBytes = 0;
+                                if (!cur.Read(clusterCount) || !cur.Read(clusterVertCount) || !cur.Read(clusterTriBytes) ||
+                                    !cur.Read(maxLodLevel) || !cur.Read(leafClusterCount) ||
+                                    !cur.Read(rawBytes) || !cur.Read(compBytes) || compBytes > cur.Remaining())
+                                {
+                                    break;
+                                }
+                                cur.Skip(compBytes);
+                                if (instIdx < submeshesJson.size())
+                                {
+                                    submeshesJson[instIdx]["vgeom"] = {
+                                        { "clusterCount", clusterCount },
+                                        { "clusterTriBytes", clusterTriBytes },
+                                        { "clusterVertCount", clusterVertCount },
+                                        { "leafClusterCount", leafClusterCount },
+                                        { "maxLodLevel", maxLodLevel },
+                                    };
+                                }
+                            }
+                        }
+                    }
+                    cur.offset = chunkEnd;
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            nlohmann::json meshJson = {
+                { "hasSDF", hasSDF },
+                { "hasSurfaceCache", hasSurfaceCache },
+                { "hasVirtualGeometry", hasVirtualGeometry },
+                { "hierarchyNodes", std::move(hierarchyJson) },
+                { "lodSettings", std::move(lodSettingsJson) },
+                { "prefabHandle", prefabHandle },
+                { "scgiCardCount", scgiCardCount },
+                { "submeshCount", meshCount },
+                { "submeshes", std::move(submeshesJson) },
+            };
+            if (isSkeletal)
+            {
+                meshJson["animatorHandle"] = animatorHandle;
+                meshJson["skeletonHandle"] = skeletonHandle;
+            }
+
+            outDoc["sourceFormat"] = isSkeletal ? "igna-skmesh" : "igna-mesh";
+            outDoc["header"] = AssetJsonExporter::HeaderToJson(hdr);
+            outDoc["mesh"] = std::move(meshJson);
+            return true;
+        }
+
+        bool ExportSkeletonAsset(
+            const IgniteAssetHeader &hdr,
+            const std::vector<uint8_t> &fileBytes,
+            nlohmann::json &outDoc,
+            std::string *outError)
+        {
+            if (hdr.payloadOffset > fileBytes.size() || hdr.payloadSize > fileBytes.size() - hdr.payloadOffset)
+            {
+                SetError(outError, "IGNA skeleton payload bounds exceed file size");
+                return false;
+            }
+
+            ByteCursor cur{
+                fileBytes.data() + hdr.payloadOffset,
+                static_cast<size_t>(hdr.payloadSize),
+                0
+            };
+
+            uint32_t jointCount = 0;
+            if (!cur.Read(jointCount) || static_cast<uint64_t>(jointCount) * sizeof(DiskJoint) > cur.Remaining())
+            {
+                SetError(outError, "Truncated skeleton joint table");
+                return false;
+            }
+
+            std::vector<DiskJoint> diskJoints(jointCount);
+            if (jointCount > 0)
+                cur.ReadBytes(diskJoints.data(), static_cast<size_t>(jointCount) * sizeof(DiskJoint));
+
+            uint32_t stringTableSize = 0;
+            if (!cur.Read(stringTableSize) || stringTableSize > cur.Remaining())
+            {
+                SetError(outError, "Truncated skeleton string table");
+                return false;
+            }
+            const char *stringTable = reinterpret_cast<const char *>(cur.data + cur.offset);
+            cur.Skip(stringTableSize);
+
+            auto readNameFromTable = [&](uint32_t off) -> std::string
+            {
+                if (off >= stringTableSize)
+                    return {};
+                size_t len = 0;
+                const size_t maxLen = static_cast<size_t>(stringTableSize - off);
+                while (len < maxLen && stringTable[off + len] != '\0')
+                    ++len;
+                return std::string(stringTable + off, len);
+            };
+
+            nlohmann::json jointsJson = nlohmann::json::array();
+            for (const DiskJoint &dj : diskJoints)
+            {
+                jointsJson.push_back({
+                    { "id", dj.id },
+                    { "inverseBindPose", Mat4ArrayToJson(dj.inverseBindPose) },
+                    { "localTransform", Mat4ArrayToJson(dj.localTransform) },
+                    { "name", readNameFromTable(dj.nameOffset) },
+                    { "parentId", dj.parentId },
+                });
+            }
+
+            uint32_t socketCount = 0;
+            nlohmann::json socketsJson = nlohmann::json::array();
+            if (cur.Read(socketCount) && static_cast<uint64_t>(socketCount) * sizeof(DiskSocket) <= cur.Remaining())
+            {
+                for (uint32_t i = 0; i < socketCount; ++i)
+                {
+                    DiskSocket ds{};
+                    if (!cur.Read(ds))
+                        break;
+                    socketsJson.push_back({
+                        { "name", readNameFromTable(ds.nameOffset) },
+                        { "parentId", ds.parentId },
+                        { "rotation", { ds.rotation[0], ds.rotation[1], ds.rotation[2], ds.rotation[3] } },
+                        { "scale", { ds.scale[0], ds.scale[1], ds.scale[2] } },
+                        { "translation", { ds.translation[0], ds.translation[1], ds.translation[2] } },
+                    });
+                }
+            }
+
+            outDoc["sourceFormat"] = "igna-skeleton";
+            outDoc["header"] = AssetJsonExporter::HeaderToJson(hdr);
+            outDoc["skeleton"] = {
+                { "jointCount", jointCount },
+                { "joints", std::move(jointsJson) },
+                { "socketCount", socketCount },
+                { "sockets", std::move(socketsJson) },
+            };
+            return true;
+        }
+
+        bool ExportAnimationAsset(
+            const IgniteAssetHeader &hdr,
+            const std::vector<uint8_t> &fileBytes,
+            nlohmann::json &outDoc,
+            std::string *outError)
+        {
+            if (hdr.payloadOffset > fileBytes.size() || hdr.payloadSize > fileBytes.size() - hdr.payloadOffset)
+            {
+                SetError(outError, "IGNA animation payload bounds exceed file size");
+                return false;
+            }
+
+            ByteCursor cur{
+                fileBytes.data() + hdr.payloadOffset,
+                static_cast<size_t>(hdr.payloadSize),
+                0
+            };
+
+            float duration = 0.0f;
+            float ticksPerSecond = 0.0f;
+            std::string name;
+            uint32_t channelCount = 0;
+            if (!cur.Read(duration) || !cur.Read(ticksPerSecond) ||
+                !cur.ReadLengthPrefixedString(name) || !cur.Read(channelCount))
+            {
+                SetError(outError, "Truncated animation header");
+                return false;
+            }
+
+            struct ChannelSummary
+            {
+                int jointIndex = -1;
+                std::string jointName;
+                uint32_t translationKeys = 0;
+                uint32_t rotationKeys = 0;
+                uint32_t scaleKeys = 0;
+                uint32_t keysCrc = 0;
+            };
+            std::vector<ChannelSummary> channels;
+            channels.reserve(channelCount);
+            std::unordered_map<int, size_t> jointToChannelIdx;
+
+            for (uint32_t c = 0; c < channelCount; ++c)
+            {
+                int jointIndex = -1;
+                uint32_t expectedTotalSize = 0;
+                if (!cur.Read(jointIndex) || !cur.Read(expectedTotalSize))
+                {
+                    SetError(outError, "Truncated animation channel header");
+                    return false;
+                }
+
+                uint32_t crc = 0xFFFFFFFFu;
+                auto hashRange = [&](const void *p, size_t n)
+                {
+                    if (n == 0) return;
+                    const auto *b = static_cast<const uint8_t *>(p);
+                    for (size_t i = 0; i < n; ++i)
+                        crc = detail::kCRC32Table[(crc ^ b[i]) & 0xFFu] ^ (crc >> 8);
+                };
+
+                uint32_t tCount = 0, rCount = 0, sCount = 0;
+                if (!cur.Read(tCount)) { SetError(outError, "Truncated animation translation count"); return false; }
+                const uint64_t tBytes = static_cast<uint64_t>(tCount) * (sizeof(glm::vec3) + sizeof(float));
+                if (tBytes > cur.Remaining()) { SetError(outError, "Truncated animation translation keys"); return false; }
+                hashRange(cur.data + cur.offset, static_cast<size_t>(tBytes));
+                cur.Skip(static_cast<size_t>(tBytes));
+
+                if (!cur.Read(rCount)) { SetError(outError, "Truncated animation rotation count"); return false; }
+                const uint64_t rBytes = static_cast<uint64_t>(rCount) * (sizeof(glm::quat) + sizeof(float));
+                if (rBytes > cur.Remaining()) { SetError(outError, "Truncated animation rotation keys"); return false; }
+                hashRange(cur.data + cur.offset, static_cast<size_t>(rBytes));
+                cur.Skip(static_cast<size_t>(rBytes));
+
+                if (!cur.Read(sCount)) { SetError(outError, "Truncated animation scale count"); return false; }
+                const uint64_t sBytes = static_cast<uint64_t>(sCount) * (sizeof(glm::vec3) + sizeof(float));
+                if (sBytes > cur.Remaining()) { SetError(outError, "Truncated animation scale keys"); return false; }
+                hashRange(cur.data + cur.offset, static_cast<size_t>(sBytes));
+                cur.Skip(static_cast<size_t>(sBytes));
+
+                jointToChannelIdx[jointIndex] = channels.size();
+                channels.push_back(ChannelSummary{ jointIndex, {}, tCount, rCount, sCount, (tBytes + rBytes + sBytes) > 0 ? (crc ^ 0xFFFFFFFFu) : 0u });
+            }
+
+            uint64_t skeletonHandle = 0;
+            cur.Read(skeletonHandle);
+
+            nlohmann::json timelineEventsJson = nlohmann::json::array();
+            constexpr uint32_t kTimelineEventMagic = 0x544E5645u; // "EVNT"
+            uint32_t eventMagic = 0;
+            if (cur.Remaining() >= sizeof(uint32_t) && cur.Read(eventMagic) && eventMagic == kTimelineEventMagic)
+            {
+                uint32_t eventCount = 0;
+                if (cur.Read(eventCount) && eventCount <= 65536u)
+                {
+                    for (uint32_t i = 0; i < eventCount; ++i)
+                    {
+                        float normTime = 0.0f;
+                        uint8_t action = 0;
+                        std::string evtName;
+                        uint64_t audioHandle = 0, callbackHandle = 0;
+                        if (!cur.Read(normTime) || !cur.Read(action) || !cur.ReadLengthPrefixedString(evtName) ||
+                            !cur.Read(audioHandle) || !cur.Read(callbackHandle))
+                        {
+                            break;
+                        }
+                        timelineEventsJson.push_back({
+                            { "action", action },
+                            { "audioHandle", audioHandle },
+                            { "callbackHandle", callbackHandle },
+                            { "name", evtName },
+                            { "normalizedTime", normTime },
+                        });
+                    }
+                }
+            }
+
+            bool rootMotion = false;
+            bool inPlace = false;
+            cur.Read(rootMotion);
+            cur.Read(inPlace);
+
+            constexpr uint32_t kJointNamesMagic = 0x4D544E4Au; // "JNTM"
+            uint32_t jntMagic = 0;
+            if (cur.Remaining() >= sizeof(uint32_t) && cur.Read(jntMagic) && jntMagic == kJointNamesMagic)
+            {
+                uint32_t count = 0;
+                if (cur.Read(count) && count <= 65536u)
+                {
+                    for (uint32_t i = 0; i < count; ++i)
+                    {
+                        int idx = -1;
+                        std::string jName;
+                        if (!cur.Read(idx) || !cur.ReadLengthPrefixedString(jName))
+                            break;
+                        if (auto it = jointToChannelIdx.find(idx); it != jointToChannelIdx.end())
+                            channels[it->second].jointName = std::move(jName);
+                    }
+                }
+            }
+
+            nlohmann::json notifyStatesJson = nlohmann::json::array();
+            constexpr uint32_t kNotifyExtMagic = 0x5845544Eu; // "NTEX"
+            uint32_t ntexMagic = 0;
+            if (cur.Remaining() >= sizeof(uint32_t) && cur.Read(ntexMagic) && ntexMagic == kNotifyExtMagic)
+            {
+                uint32_t extCount = 0;
+                if (cur.Read(extCount) && extCount <= 65536u)
+                {
+                    for (uint32_t i = 0; i < extCount; ++i)
+                    {
+                        std::string sock;
+                        float vol = 1.0f, pitchVar = 0.0f;
+                        bool surf = false;
+                        if (!cur.ReadLengthPrefixedString(sock) || !cur.Read(vol) || !cur.Read(pitchVar) || !cur.Read(surf))
+                            break;
+                        if (i < timelineEventsJson.size())
+                        {
+                            timelineEventsJson[i]["pitchVariance"] = pitchVar;
+                            timelineEventsJson[i]["socketOrBoneName"] = sock;
+                            timelineEventsJson[i]["surfaceLookup"] = surf;
+                            timelineEventsJson[i]["volumeMultiplier"] = vol;
+                        }
+                    }
+                }
+
+                uint32_t nsCount = 0;
+                if (cur.Read(nsCount) && nsCount <= 65536u)
+                {
+                    for (uint32_t i = 0; i < nsCount; ++i)
+                    {
+                        std::string nsName;
+                        float startT = 0.0f, endT = 0.0f;
+                        if (!cur.ReadLengthPrefixedString(nsName) || !cur.Read(startT) || !cur.Read(endT))
+                            break;
+                        notifyStatesJson.push_back({
+                            { "endTime", endT },
+                            { "name", nsName },
+                            { "startTime", startT },
+                        });
+                    }
+                }
+            }
+
+            nlohmann::json channelsJson = nlohmann::json::array();
+            for (const auto &ch : channels)
+            {
+                channelsJson.push_back({
+                    { "jointIndex", ch.jointIndex },
+                    { "jointName", ch.jointName },
+                    { "keysCRC32", ch.keysCrc },
+                    { "rotationKeyCount", ch.rotationKeys },
+                    { "scaleKeyCount", ch.scaleKeys },
+                    { "translationKeyCount", ch.translationKeys },
+                });
+            }
+
+            outDoc["sourceFormat"] = "igna-animation";
+            outDoc["header"] = AssetJsonExporter::HeaderToJson(hdr);
+            outDoc["animation"] = {
+                { "channelCount", channelCount },
+                { "channels", std::move(channelsJson) },
+                { "duration", duration },
+                { "inPlace", inPlace },
+                { "name", name },
+                { "notifyStates", std::move(notifyStatesJson) },
+                { "rootMotion", rootMotion },
+                { "skeletonHandle", skeletonHandle },
+                { "ticksPerSecond", ticksPerSecond },
+                { "timelineEvents", std::move(timelineEventsJson) },
+            };
+            return true;
+        }
     }
 
     nlohmann::json AssetJsonExporter::HeaderToJson(const IgniteAssetHeader &hdr)
@@ -629,6 +1242,22 @@ namespace ignite
             else if (std::memcmp(hdr.typeMagic, "TERR", 4) == 0)
             {
                 ok = ExportTerrainAsset(hdr, fileBytes, doc, outError);
+            }
+            else if (std::memcmp(hdr.typeMagic, "MESH", 4) == 0)
+            {
+                ok = ExportMeshAsset(hdr, fileBytes, false, doc, outError);
+            }
+            else if (std::memcmp(hdr.typeMagic, "SKMS", 4) == 0)
+            {
+                ok = ExportMeshAsset(hdr, fileBytes, true, doc, outError);
+            }
+            else if (std::memcmp(hdr.typeMagic, "SKEL", 4) == 0)
+            {
+                ok = ExportSkeletonAsset(hdr, fileBytes, doc, outError);
+            }
+            else if (std::memcmp(hdr.typeMagic, "ANIM", 4) == 0)
+            {
+                ok = ExportAnimationAsset(hdr, fileBytes, doc, outError);
             }
             else
             {

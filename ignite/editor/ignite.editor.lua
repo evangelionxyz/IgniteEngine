@@ -126,12 +126,6 @@ project "Ignite.Editor"
             copy_file("%{wks.location}/crates/target/release/libignite_core.so", "%{cfg.targetdir}")
         }
 
-    filter {}
-
-    postbuildcommands {
-        copy_dir("%{prj.location}/resources", "%{cfg.targetdir}/resources"),
-    }
-
     filter "system:windows"
         files {
             -- Resource

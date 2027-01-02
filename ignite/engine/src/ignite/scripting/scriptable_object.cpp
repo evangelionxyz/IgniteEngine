@@ -244,10 +244,10 @@ namespace ignite
         sr.EndMap(); // ScriptableObject
 
         sr.EndMap(); // Root
-        sr.Serialize();
-
-        SetDirtyFlag(false);
-        return true;
+        const bool ok = sr.SerializeBinary(AssetType::ScriptableObject, handle, 1, true);
+        if (ok)
+            SetDirtyFlag(false);
+        return ok;
     }
 
     Ref<ScriptableObject> ScriptableObject::Deserialize(const std::filesystem::path &filepath)

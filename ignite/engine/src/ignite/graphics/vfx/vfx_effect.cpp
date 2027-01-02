@@ -3,7 +3,7 @@
 #include "ignite_pch.hpp"
 #include "vfx_effect.hpp"
 
-#include <nlohmann/json.hpp>
+#include "ignite/serializer/serializer.hpp"
 #include <fstream>
 
 namespace ignite
@@ -40,12 +40,12 @@ namespace ignite
 
         if (ext == ".ixvfx")
         {
-            std::ifstream ifs(filepath);
-            if (!ifs.is_open())
+            const JsonNode jNode = Serializer::Deserialize(filepath);
+            if (!jNode)
                 return false;
             try
             {
-                nlohmann::json j = nlohmann::json::parse(ifs);
+                const nlohmann::ordered_json &j = jNode.GetJson();
                 if (j.contains("source") && j["source"].is_string())
                 {
                     std::filesystem::path src = j["source"].get<std::string>();
@@ -83,21 +83,18 @@ namespace ignite
     {
         try
         {
-            nlohmann::json j;
+            nlohmann::ordered_json j = nlohmann::ordered_json::object();
             j["source"] = m_EffectPath.generic_string();
             j["magnification"] = m_Magnification;
             j["speed"] = m_DefaultSpeed;
             j["tint"] = { m_DefaultTint.r, m_DefaultTint.g, m_DefaultTint.b, m_DefaultTint.a };
 
-            std::error_code ec;
-            if (filepath.has_parent_path())
-                std::filesystem::create_directories(filepath.parent_path(), ec);
-
-            std::ofstream ofs(filepath);
-            if (!ofs.is_open())
-                return false;
-            ofs << j.dump(2);
-            return true;
+            Serializer sr(filepath);
+            sr.GetRoot() = std::move(j);
+            const bool ok = sr.SerializeBinary(AssetType::VfxEffect, handle, 1, true);
+            if (ok)
+                SetDirtyFlag(false);
+            return ok;
         }
         catch (...)
         {

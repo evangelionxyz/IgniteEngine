@@ -464,10 +464,6 @@ namespace ignite
                     mat->name = materialBinFullPath.stem().string();
                 }
 
-                // Serialize Material
-                assetManager->SuppressWatchPath(materialBinFullPath);
-                mat->Serialize(materialBinFullPath);
-
                 const auto relativeMaterialPath = project->GetProjectFilepath(materialBinFullPath);
 
                 AssetHandle materialHandle = allowOverwrite ? assetManager->GetAssetHandle(relativeMaterialPath) : AssetHandle(0);
@@ -476,6 +472,10 @@ namespace ignite
                     materialHandle = AssetHandle();
                 }
                 mat->handle = materialHandle;
+
+                // Serialize Material (with final handle baked into IGNA/IMAT header)
+                assetManager->SuppressWatchPath(materialBinFullPath);
+                mat->Serialize(materialBinFullPath);
 
                 AssetMetaData materialMD;
                 materialMD.filepath = relativeMaterialPath;
@@ -941,6 +941,12 @@ namespace ignite
             &reservedPaths,
             !allowOverwrite);
         const std::filesystem::path meshRelativePath = project->GetProjectFilepath(meshBinaryPath);
+        if (handle == AssetHandle(0))
+        {
+            handle = allowOverwrite ? assetManager->GetAssetHandle(meshRelativePath) : AssetHandle(0);
+            if (handle == AssetHandle(0))
+                handle = AssetHandle();
+        }
 
         // Fast path: use cached binaries generated in dedicated folders when overwriting/reusing in-place.
         if (!payload.forceRebuild && allowOverwrite && std::filesystem::exists(meshBinaryPath) && std::filesystem::exists(skeletonPath))
@@ -1067,10 +1073,6 @@ namespace ignite
         AssetHandle registeredSkeletonHandle = AssetHandle(0);
         if (payload.importSkeleton && meshScene.skeleton)
         {
-            // Serialize skeleton
-            assetManager->SuppressWatchPath(skeletonPath);
-            meshScene.skeleton->Serialize(skeletonPath);
-
             const std::filesystem::path skeletonRelPath = project->GetProjectFilepath(skeletonPath);
             AssetHandle skeletonHandle = allowOverwrite ? assetManager->GetAssetHandle(skeletonRelPath) : AssetHandle(0);
             if (skeletonHandle == AssetHandle(0))
@@ -1078,6 +1080,10 @@ namespace ignite
                 skeletonHandle = AssetHandle();
             }
             meshScene.skeleton->handle = skeletonHandle;
+
+            // Serialize skeleton (with final handle baked into IGNA/SKEL header)
+            assetManager->SuppressWatchPath(skeletonPath);
+            meshScene.skeleton->Serialize(skeletonPath);
 
             AssetMetaData skeletonMD;
             skeletonMD.filepath = skeletonRelPath;
@@ -1156,9 +1162,6 @@ namespace ignite
                     &reservedPaths,
                     !allowOverwrite);
 
-                assetManager->SuppressWatchPath(animationPath);
-                animation->Serialize(animationPath);
-
                 const std::filesystem::path animRelPath = project->GetProjectFilepath(animationPath);
                 AssetHandle animationHandle = allowOverwrite ? assetManager->GetAssetHandle(animRelPath) : AssetHandle(0);
                 if (animationHandle == AssetHandle(0))
@@ -1166,6 +1169,9 @@ namespace ignite
                     animationHandle = AssetHandle();
                 }
                 animation->handle = animationHandle;
+
+                assetManager->SuppressWatchPath(animationPath);
+                animation->Serialize(animationPath);
 
                 AssetMetaData animationMD;
                 animationMD.filepath = animRelPath;
@@ -1470,6 +1476,12 @@ namespace ignite
             meshBinaryPath = BuildUniqueAssetPath(outputRootDirectory, cleanMeshStem, staticMeshBinExt, assetManager, &reservedPaths, true);
         }
         const std::filesystem::path meshRelativePath = project->GetProjectFilepath(meshBinaryPath);
+        if (handle == AssetHandle(0))
+        {
+            handle = allowOverwrite ? assetManager->GetAssetHandle(meshRelativePath) : AssetHandle(0);
+            if (handle == AssetHandle(0))
+                handle = AssetHandle();
+        }
 
         // Fast path: use cached binaries generated in dedicated folders when overwriting/reusing in-place.
         if (!payload.forceRebuild && allowOverwrite && std::filesystem::exists(meshBinaryPath))

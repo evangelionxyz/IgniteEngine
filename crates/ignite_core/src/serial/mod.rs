@@ -5,8 +5,14 @@ pub mod scene;
 
 pub use project::*;
 
-use crate::asset::{AssetHandle, AssetType};
+use crate::asset::{
+    decode_igna_cbor_bytes, encode_igna_cbor_bytes, is_ignite_binary_bytes, AssetHandle, AssetType,
+    IGNITE_ASSET_REGISTRY_TYPE_MAGIC,
+};
 use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io;
+use std::path::Path;
 
 // JSON Serializer
 pub fn serialize_json<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
@@ -70,6 +76,38 @@ impl AssetRegistryFile {
 
     pub fn from_json(json_str: &str) -> Result<Self, serde_json::Error> {
         deserialize_json(json_str)
+    }
+
+    pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self, io::Error> {
+        let bytes = fs::read(path)?;
+        if is_ignite_binary_bytes(&bytes) {
+            let (_hdr, value) = decode_igna_cbor_bytes(&bytes)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            serde_json::from_value(value)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        } else {
+            serde_json::from_slice(&bytes)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        }
+    }
+
+    pub fn to_file<P: AsRef<Path>>(&self, path: P) -> Result<(), io::Error> {
+        let value = serde_json::to_value(self)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let bytes = encode_igna_cbor_bytes(
+            AssetType::Metadata,
+            IGNITE_ASSET_REGISTRY_TYPE_MAGIC,
+            0,
+            &value,
+            true,
+        )
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        if let Some(parent) = path.as_ref().parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        fs::write(path, bytes)
     }
 }
 
@@ -157,5 +195,30 @@ mod tests {
             loaded.registry.assets[1].filepath,
             "Assets/StaticMeshes/Sponza/Sponza.mesh"
         );
+    }
+
+    #[test]
+    fn test_asset_registry_file_igna_roundtrip() {
+        let mut file = AssetRegistryFile::new();
+        file.registry.assets.push(AssetRegistryItem {
+            handle: AssetHandle::from_u64(1001),
+            filepath: "Assets/Textures/ground.ixtex".to_string(),
+            asset_type: AssetType::Texture,
+        });
+        file.registry.assets.push(AssetRegistryItem {
+            handle: AssetHandle::from_u64(1002),
+            filepath: "Assets/Scenes/Main.ixscene".to_string(),
+            asset_type: AssetType::Scene,
+        });
+
+        let path = std::env::temp_dir().join("ignite_test_asset_registry.ixreg");
+        file.to_file(&path).unwrap();
+        let raw = fs::read(&path).unwrap();
+        assert!(is_ignite_binary_bytes(&raw));
+        assert_eq!(&raw[4..8], &IGNITE_ASSET_REGISTRY_TYPE_MAGIC);
+
+        let loaded = AssetRegistryFile::from_file(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        assert_eq!(loaded, file);
     }
 }

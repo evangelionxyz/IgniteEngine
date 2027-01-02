@@ -1929,8 +1929,10 @@ namespace ignite
             return;
         }
 
-        // If a brand new supported asset file is added inside Assets/, register its metadata.
-        // Skip raw mesh source files (.fbx/.gltf/.glb) which are imported explicitly.
+        // If an unregistered supported asset file appears inside Assets/, defer reconciliation
+        // to Project::ValidateAssetRegistry() on AssetManager::OnUpdate() so moved/renamed
+        // files and directories recover their baked IGNA / .meta / prefix handles instead of
+        // minting a fresh random AssetHandle() that shadows the original entry.
         if (handle == AssetHandle(0))
         {
             if (detectedType != AssetType::Invalid
@@ -1938,13 +1940,7 @@ namespace ignite
                 && detectedType != AssetType::Metadata
                 && detectedType != AssetType::Project)
             {
-                AssetMetaData newMeta;
-                newMeta.filepath = project->GetProjectRelativeFilepath(event.path);
-                newMeta.type = detectedType;
-                handle = AssetHandle();
-                AssignMetaData(handle, newMeta);
-                LOG_INFO("[Asset Manager] Registered newly added asset: {}", newMeta.filepath.generic_string());
-                SignalBus::Emit(AssetChangeSignal{ handle, detectedType });
+                m_AssetRegistryRefreshPending.store(true, std::memory_order_release);
             }
             return;
         }

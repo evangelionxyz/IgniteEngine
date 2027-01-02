@@ -407,9 +407,10 @@ namespace ignite
             m_ScaleMode, m_ReferenceResolution,
             m_MatchWidthOrHeight, m_MinUiScale, m_MaxUiScale,
             m_ChildWidgets, sr);
-        sr.Serialize();
-        SetDirtyFlag(false);
-        return true;
+        const bool ok = sr.SerializeBinary(AssetType::Widget, handle, 1, true);
+        if (ok)
+            SetDirtyFlag(false);
+        return ok;
     }
 
     std::string WidgetCanvas::SerializeToString() const

@@ -3,7 +3,11 @@
 #include <gtest/gtest.h>
 
 #include "shared_test_project.hpp"
+#include "ignite/animation/skeletal_animation.hpp"
+#include "ignite/animation/skeleton.hpp"
 #include "ignite/api/engine_api.h"
+#include "ignite/graphics/texture_compressor.hpp"
+#include "ignite/scene/prefab.hpp"
 #include "ignite/asset/asset.hpp"
 #include "ignite/asset/asset_importer.hpp"
 #include "ignite/asset/asset_manager.hpp"
@@ -24,6 +28,8 @@
 #include "ignite/scene/entity_reparent_command.hpp"
 #include "ignite/scene/scene.hpp"
 #include "ignite/scene/scene_manager.hpp"
+#include "ignite/core/asset_header.hpp"
+#include "ignite/serializer/asset_json_exporter.hpp"
 #include "ignite/serializer/scene_serializer.hpp"
 
 #include <nlohmann/json.hpp>
@@ -343,7 +349,7 @@ TEST(AssetRegistryPersistence, ValidationPrunesStalePathsAndRegistersDiscoveredA
 
     const AssetHandle staleHandle;
     AssetMetaData staleMetadata;
-    staleMetadata.filepath = "Assets/Y Bot.skmesh";
+    staleMetadata.filepath = "Assets/Deleted/Ghost.skmesh";
     staleMetadata.type = AssetType::SkeletalMesh;
     am->AssignMetaData(staleHandle, staleMetadata);
 
@@ -378,10 +384,13 @@ TEST(AssetRegistryPersistence, ValidationPrunesStalePathsAndRegistersDiscoveredA
     project->ValidateAssetRegistry();
     EXPECT_EQ(am->GetAssetHandle(project->GetProjectRelativeFilepath(discoveredPath)), discoveredHandle);
 
-    std::ifstream registryFile(projectDir / "AssetRegistry.ixreg");
-    const std::string registryContents((std::istreambuf_iterator<char>(registryFile)), std::istreambuf_iterator<char>());
+    const std::filesystem::path registryPath = projectDir / "AssetRegistry.ixreg";
+    EXPECT_TRUE(IsIgniteBinaryFile(registryPath));
+    std::string registryContents;
+    std::string exportErr;
+    ASSERT_TRUE(AssetJsonExporter::ExportToJson(registryPath, registryContents, &exportErr)) << exportErr;
     EXPECT_NE(registryContents.find("Assets/Models/Y Bot.skmesh"), std::string::npos);
-    EXPECT_EQ(registryContents.find("Assets/Y Bot.skmesh"), std::string::npos);
+    EXPECT_EQ(registryContents.find("Assets/Deleted/Ghost.skmesh"), std::string::npos);
 
     std::filesystem::remove(discoveredPath);
     project->ValidateAssetRegistry();
@@ -1040,5 +1049,396 @@ TEST(AssetBatchEditTests, DeleteMaterialDetachesFromMeshAndUnloads)
 
     project.reset();
     Project::CloseActive();
+}
+
+// =========================================================================
+// AssetRegistrySyncTests (Round 3): Rename/Move Handle Preservation
+// =========================================================================
+namespace
+{
+    struct CharacterAssetChainFixture
+    {
+        std::filesystem::path projectDir;
+        std::filesystem::path meshDir;
+        Ref<Project> project;
+
+        AssetHandle hTex;
+        AssetHandle hMat;
+        AssetHandle hSkel;
+        AssetHandle hAnim;
+        AssetHandle hSkMesh;
+        AssetHandle hPrefab;
+        AssetHandle hScene;
+        AssetHandle hLua;
+
+        Ref<Material> mat;
+        Ref<Skeleton> skel;
+        Ref<SkeletalAnimation> anim;
+        Ref<SkeletalMesh> skMesh;
+        Ref<Prefab> prefab;
+        Ref<Scene> scene;
+
+        void Build(const std::string &testName)
+        {
+            project = CreateDestructiveTempProject(testName, projectDir);
+            ASSERT_NE(project, nullptr);
+            Project::SetActive(project);
+
+            AssetManager *am = AssetManager::GetInstance();
+            ASSERT_NE(am, nullptr);
+            am->Reset();
+            am->SetActiveProject(project);
+
+            meshDir = project->GetAssetDirectory() / "Mesh";
+            std::filesystem::create_directories(meshDir);
+
+            // 1. Hero_BaseColor.ixtex
+            hTex = AssetHandle();
+            const std::filesystem::path texPath = meshDir / "Hero_BaseColor.ixtex";
+            std::vector<uint8_t> rgba(16u * 16u * 4u, 200u);
+            std::string err;
+            ASSERT_TRUE(TextureCompressor::CookFromMemory(
+                rgba.data(), rgba.size(), 16u, 16u, false, texPath,
+                static_cast<uint64_t>(hTex), TextureUsage::DefaultColor, {}, nullptr, &err)) << err;
+            am->AssignMetaData(hTex, { project->GetProjectRelativeFilepath(texPath), AssetType::Texture });
+
+            // 2. Hero_Mat.ixmat (refs Hero_BaseColor.ixtex)
+            hMat = AssetHandle();
+            mat = CreateRef<Material>();
+            mat->name = "Hero_Mat";
+            mat->handle = hMat;
+            mat->baseColorTextureHandle = hTex;
+            const std::filesystem::path matPath = meshDir / "Hero_Mat.ixmat";
+            ASSERT_TRUE(mat->Serialize(matPath));
+            am->AssignMetaData(hMat, { project->GetProjectRelativeFilepath(matPath), AssetType::Material });
+            am->AssignAsset(hMat, mat);
+
+            // 3. Hero.ixskel
+            hSkel = AssetHandle();
+            skel = CreateRef<Skeleton>();
+            skel->handle = hSkel;
+            Joint root{};
+            root.id = 0;
+            root.name = "Root";
+            root.parentJointId = -1;
+            skel->joints.push_back(root);
+            const std::filesystem::path skelPath = meshDir / "Hero.ixskel";
+            ASSERT_TRUE(skel->Serialize(skelPath));
+            am->AssignMetaData(hSkel, { project->GetProjectRelativeFilepath(skelPath), AssetType::Skeleton });
+            am->AssignAsset(hSkel, skel);
+
+            // 4. Hero_Walk.ixanim (refs Hero.ixskel)
+            hAnim = AssetHandle();
+            anim = CreateRef<SkeletalAnimation>();
+            anim->handle = hAnim;
+            anim->name = "Hero_Walk";
+            anim->duration = 30.0f;
+            anim->ticksPerSeconds = 30.0f;
+            anim->SetSkeletonHandle(hSkel);
+            const std::filesystem::path animPath = meshDir / "Hero_Walk.ixanim";
+            ASSERT_TRUE(anim->Serialize(animPath));
+            am->AssignMetaData(hAnim, { project->GetProjectRelativeFilepath(animPath), AssetType::SkeletalAnimation });
+            am->AssignAsset(hAnim, anim);
+
+            // 5. Hero.skmesh (refs Hero_Mat.ixmat, Hero.ixskel; animator slot takes AnimatorController, not SkeletalAnimation)
+            hSkMesh = AssetHandle();
+            skMesh = SkeletalMesh::Create();
+            skMesh->handle = hSkMesh;
+            skMesh->SetSkeleton(hSkel);
+            auto prim = CreateRef<MeshPrimitive<VertexMeshAnim>>();
+            VertexMeshAnim v{};
+            prim->vertices = { v, v, v };
+            prim->indices = { 0, 1, 2 };
+            auto inst = SkeletalMeshInstance::Create("HeroBody", prim);
+            inst->SetMaterial(hMat);
+            skMesh->AddMeshInstance(inst);
+            const std::filesystem::path skMeshPath = meshDir / "Hero.skmesh";
+            ASSERT_TRUE(skMesh->Serialize(skMeshPath));
+            am->AssignMetaData(hSkMesh, { project->GetProjectRelativeFilepath(skMeshPath), AssetType::SkeletalMesh });
+            am->AssignAsset(hSkMesh, skMesh);
+
+            // 6. Hero.ixprefab (refs Hero.skmesh)
+            hPrefab = AssetHandle();
+            std::vector<PrefabMeshNodeBuildEntry> entries;
+            PrefabMeshNodeBuildEntry node{};
+            node.name = "Hero";
+            node.parentIndex = -1;
+            node.meshHandle = hSkMesh;
+            node.isSkeletal = true;
+            entries.push_back(node);
+            prefab = Prefab::CreateFromMeshHierarchy("Hero", entries, project.get());
+            ASSERT_NE(prefab, nullptr);
+            prefab->handle = hPrefab;
+            const std::filesystem::path prefabPath = meshDir / "Hero.ixprefab";
+            ASSERT_TRUE(prefab->Serialize(prefabPath));
+            am->AssignMetaData(hPrefab, { project->GetProjectRelativeFilepath(prefabPath), AssetType::Prefab });
+            am->AssignAsset(hPrefab, prefab);
+
+            // 7. Main.ixscene (entity with SkeletalMeshComponent ref Hero.skmesh)
+            hScene = AssetHandle();
+            scene = CreateRef<Scene>(project.get());
+            scene->handle = hScene;
+            Entity heroEnt = SceneManager::CreateEmptyEntity(scene.get(), "HeroEntity");
+            auto &smc = heroEnt.AddComponent<SkeletalMeshComponent>();
+            smc.handle = hSkMesh;
+            const std::filesystem::path scenePath = meshDir / "Main.ixscene";
+            SceneSerializer ser(scene, project.get());
+            ASSERT_TRUE(ser.Serialize(scenePath));
+            am->AssignMetaData(hScene, { project->GetProjectRelativeFilepath(scenePath), AssetType::Scene });
+            am->AssignAsset(hScene, scene);
+
+            // 8. HeroAI.lua (non-IGNA script)
+            hLua = AssetHandle();
+            const std::filesystem::path luaPath = meshDir / "HeroAI.lua";
+            {
+                std::ofstream out(luaPath, std::ios::binary | std::ios::trunc);
+                ASSERT_TRUE(out.is_open());
+                out << "return {}\n";
+            }
+            am->AssignMetaData(hLua, { project->GetProjectRelativeFilepath(luaPath), AssetType::LuaScript });
+
+            project->SerializeAssetRegistry();
+            ASSERT_TRUE(project->Serialize(project->GetInfo().filepath));
+        }
+
+        void Cleanup()
+        {
+            scene.reset();
+            prefab.reset();
+            skMesh.reset();
+            anim.reset();
+            skel.reset();
+            mat.reset();
+            AssetManager::GetInstance()->Reset();
+            project.reset();
+            Project::CloseActive();
+        }
+    };
+}
+
+TEST(AssetRegistrySyncTests, DirectoryRenamePreservesAllAssignedHandlesAndReferences)
+{
+    CharacterAssetChainFixture fx;
+    fx.Build("RegSyncDirRename");
+
+    AssetManager *am = AssetManager::GetInstance();
+    const std::filesystem::path newDir = fx.project->GetAssetDirectory() / "Characters";
+
+    // Externally rename Assets/Mesh -> Assets/Characters
+    std::error_code ec;
+    std::filesystem::rename(fx.meshDir, newDir, ec);
+    ASSERT_FALSE(ec) << ec.message();
+
+    const auto invalid = fx.project->ValidateAssetRegistry();
+    EXPECT_TRUE(invalid.empty()) << "Expected no pruned handles after directory rename, got " << invalid.size();
+
+    const std::pair<AssetHandle, const char *> expected[] = {
+        { fx.hTex,    "Assets/Characters/Hero_BaseColor.ixtex" },
+        { fx.hMat,    "Assets/Characters/Hero_Mat.ixmat" },
+        { fx.hSkel,   "Assets/Characters/Hero.ixskel" },
+        { fx.hAnim,   "Assets/Characters/Hero_Walk.ixanim" },
+        { fx.hSkMesh, "Assets/Characters/Hero.skmesh" },
+        { fx.hPrefab, "Assets/Characters/Hero.ixprefab" },
+        { fx.hScene,  "Assets/Characters/Main.ixscene" },
+        { fx.hLua,    "Assets/Characters/HeroAI.lua" },
+    };
+
+    for (const auto &[handle, newRel] : expected)
+    {
+        EXPECT_TRUE(am->IsAssetHandleValid(handle)) << "Handle lost for " << newRel;
+        EXPECT_EQ(am->GetMetaData(handle).filepath.generic_string(), newRel);
+        EXPECT_EQ(am->GetAssetHandle(newRel), handle);
+    }
+
+    // Old Assets/Mesh/... paths must resolve to 0
+    EXPECT_EQ(am->GetAssetHandle("Assets/Mesh/Hero_BaseColor.ixtex"), AssetHandle(0));
+    EXPECT_EQ(am->GetAssetHandle("Assets/Mesh/Hero_Mat.ixmat"), AssetHandle(0));
+    EXPECT_EQ(am->GetAssetHandle("Assets/Mesh/Hero.skmesh"), AssetHandle(0));
+    EXPECT_EQ(am->GetAssetHandle("Assets/Mesh/HeroAI.lua"), AssetHandle(0));
+
+    // Already-loaded assets remain loaded under their original handles
+    EXPECT_EQ(am->TryGetAsset(fx.hMat).get(), fx.mat.get());
+    EXPECT_EQ(am->TryGetAsset(fx.hSkel).get(), fx.skel.get());
+    EXPECT_EQ(am->TryGetAsset(fx.hAnim).get(), fx.anim.get());
+    EXPECT_EQ(am->TryGetAsset(fx.hSkMesh).get(), fx.skMesh.get());
+    EXPECT_EQ(am->TryGetAsset(fx.hPrefab).get(), fx.prefab.get());
+    EXPECT_EQ(am->TryGetAsset(fx.hScene).get(), fx.scene.get());
+
+    // Reloading assets from new paths preserves every internal cross-reference handle
+    auto reloadedMat = Material::Deserialize(newDir / "Hero_Mat.ixmat");
+    ASSERT_NE(reloadedMat, nullptr);
+    EXPECT_EQ(reloadedMat->baseColorTextureHandle, fx.hTex);
+
+    auto reloadedAnim = SkeletalAnimation::Deserialize(newDir / "Hero_Walk.ixanim");
+    ASSERT_NE(reloadedAnim, nullptr);
+    EXPECT_EQ(reloadedAnim->GetSkeletonHandle(), fx.hSkel);
+
+    auto reloadedSkMesh = SkeletalMesh::Deserialize(newDir / "Hero.skmesh");
+    ASSERT_NE(reloadedSkMesh, nullptr);
+    EXPECT_EQ(reloadedSkMesh->GetSkeletonHandle(), fx.hSkel);
+    ASSERT_FALSE(reloadedSkMesh->GetMeshInstances().empty());
+    EXPECT_EQ(reloadedSkMesh->GetMeshInstances()[0]->GetMaterialAssetHandle(), fx.hMat);
+
+    auto reloadedScene = SceneSerializer::Deserialize(newDir / "Main.ixscene", fx.project.get());
+    ASSERT_NE(reloadedScene, nullptr);
+    Entity heroEnt = SceneManager::GetEntity(reloadedScene.get(), "HeroEntity");
+    ASSERT_TRUE(heroEnt.IsValid());
+    ASSERT_TRUE(heroEnt.HasComponent<SkeletalMeshComponent>());
+    EXPECT_EQ(heroEnt.GetComponent<SkeletalMeshComponent>().handle, fx.hSkMesh);
+
+    // Re-opening project preserves all updated paths & handles from persisted AssetRegistry.ixreg
+    const std::filesystem::path projFile = fx.project->GetInfo().filepath;
+    reloadedScene.reset();
+    reloadedSkMesh.reset();
+    reloadedAnim.reset();
+    reloadedMat.reset();
+    fx.scene.reset();
+    fx.prefab.reset();
+    fx.skMesh.reset();
+    fx.anim.reset();
+    fx.skel.reset();
+    fx.mat.reset();
+    fx.project.reset();
+    Project::CloseActive();
+
+    Ref<Project> reopened = Project::Open(projFile);
+    ASSERT_NE(reopened, nullptr);
+    am = AssetManager::GetInstance();
+    for (const auto &[handle, newRel] : expected)
+    {
+        EXPECT_TRUE(am->IsAssetHandleValid(handle)) << "Persisted handle lost after reopen for " << newRel;
+        EXPECT_EQ(am->GetMetaData(handle).filepath.generic_string(), newRel);
+        EXPECT_EQ(am->GetAssetHandle(newRel), handle);
+    }
+
+    reopened.reset();
+    Project::CloseActive();
+}
+
+TEST(AssetRegistrySyncTests, IgniteAssetRenamePathDirectoryPreservesHandlesAndRejectsEscape)
+{
+    CharacterAssetChainFixture fx;
+    fx.Build("RegSyncRenamePathAPI");
+
+    AssetManager *am = AssetManager::GetInstance();
+    const std::filesystem::path newDir = fx.project->GetAssetDirectory() / "Characters";
+    const std::filesystem::path outsideDir = fx.projectDir.parent_path() / "EscapedCharacters";
+
+    // Out-of-project rename must be rejected
+    EXPECT_FALSE(Ignite_Asset_RenamePath(fx.meshDir.string().c_str(), outsideDir.string().c_str()));
+    EXPECT_TRUE(std::filesystem::exists(fx.meshDir));
+    EXPECT_FALSE(std::filesystem::exists(outsideDir));
+
+    // In-project directory rename preserves every handle immediately and persists AssetRegistry.ixreg
+    ASSERT_TRUE(Ignite_Asset_RenamePath(fx.meshDir.string().c_str(), newDir.string().c_str()));
+    EXPECT_FALSE(std::filesystem::exists(fx.meshDir));
+    EXPECT_TRUE(std::filesystem::exists(newDir));
+
+    EXPECT_EQ(am->GetAssetHandle("Assets/Characters/Hero_BaseColor.ixtex"), fx.hTex);
+    EXPECT_EQ(am->GetAssetHandle("Assets/Characters/Hero_Mat.ixmat"), fx.hMat);
+    EXPECT_EQ(am->GetAssetHandle("Assets/Characters/Hero.ixskel"), fx.hSkel);
+    EXPECT_EQ(am->GetAssetHandle("Assets/Characters/Hero_Walk.ixanim"), fx.hAnim);
+    EXPECT_EQ(am->GetAssetHandle("Assets/Characters/Hero.skmesh"), fx.hSkMesh);
+    EXPECT_EQ(am->GetAssetHandle("Assets/Characters/Hero.ixprefab"), fx.hPrefab);
+    EXPECT_EQ(am->GetAssetHandle("Assets/Characters/Main.ixscene"), fx.hScene);
+    EXPECT_EQ(am->GetAssetHandle("Assets/Characters/HeroAI.lua"), fx.hLua);
+
+    EXPECT_EQ(am->GetAssetHandle("Assets/Mesh/Hero_Mat.ixmat"), AssetHandle(0));
+    EXPECT_EQ(am->TryGetAsset(fx.hSkMesh).get(), fx.skMesh.get());
+
+    std::string regJson;
+    std::string exportErr;
+    ASSERT_TRUE(AssetJsonExporter::ExportToJson(fx.projectDir / "AssetRegistry.ixreg", regJson, &exportErr)) << exportErr;
+    EXPECT_NE(regJson.find("Assets/Characters/Hero.skmesh"), std::string::npos);
+    EXPECT_EQ(regJson.find("Assets/Mesh/Hero.skmesh"), std::string::npos);
+
+    fx.Cleanup();
+}
+
+TEST(AssetRegistrySyncTests, DuplicateBinaryAssetGetsFreshHandleWithoutStealingOriginal)
+{
+    std::filesystem::path projectDir;
+    Ref<Project> project = CreateDestructiveTempProject("RegSyncDuplicateBinary", projectDir);
+    ASSERT_NE(project, nullptr);
+    Project::SetActive(project);
+
+    AssetManager *am = AssetManager::GetInstance();
+    am->Reset();
+    am->SetActiveProject(project);
+
+    const std::filesystem::path matsDir = project->GetAssetDirectory() / "Materials";
+    std::filesystem::create_directories(matsDir);
+
+    const AssetHandle origHandle;
+    Ref<Material> origMat = CreateRef<Material>();
+    origMat->name = "OrigMat";
+    origMat->handle = origHandle;
+    const std::filesystem::path origPath = matsDir / "OrigMat.ixmat";
+    ASSERT_TRUE(origMat->Serialize(origPath));
+    am->AssignMetaData(origHandle, { project->GetProjectRelativeFilepath(origPath), AssetType::Material });
+    am->AssignAsset(origHandle, origMat);
+    project->SerializeAssetRegistry();
+
+    // Copy binary file directly so duplicate has the SAME baked IgniteAssetHeader::assetHandle
+    const std::filesystem::path dupPath = matsDir / "OrigMat_Copy.ixmat";
+    std::filesystem::copy_file(origPath, dupPath, std::filesystem::copy_options::overwrite_existing);
+
+    const auto invalid = project->ValidateAssetRegistry();
+    EXPECT_TRUE(invalid.empty());
+
+    const AssetHandle dupHandle = am->GetAssetHandle(project->GetProjectRelativeFilepath(dupPath));
+    EXPECT_EQ(am->GetAssetHandle(project->GetProjectRelativeFilepath(origPath)), origHandle);
+    EXPECT_EQ(am->GetMetaData(origHandle).filepath, project->GetProjectRelativeFilepath(origPath));
+    EXPECT_NE(dupHandle, AssetHandle(0));
+    EXPECT_NE(dupHandle, origHandle);
+
+    origMat.reset();
+    am->Reset();
+    project.reset();
+    Project::CloseActive();
+}
+
+TEST(AssetRegistrySyncTests, DeletedAssetPrunedWhileRenamedDirectorySiblingsSurvive)
+{
+    CharacterAssetChainFixture fx;
+    fx.Build("RegSyncDeleteAndRename");
+
+    AssetManager *am = AssetManager::GetInstance();
+
+    // Create a sibling asset outside Mesh/ that will be genuinely deleted
+    const std::filesystem::path trashPath = fx.project->GetAssetDirectory() / "TrashMat.ixmat";
+    const AssetHandle hTrash;
+    {
+        Ref<Material> trashMat = CreateRef<Material>();
+        trashMat->name = "TrashMat";
+        trashMat->handle = hTrash;
+        ASSERT_TRUE(trashMat->Serialize(trashPath));
+    }
+    am->AssignMetaData(hTrash, { fx.project->GetProjectRelativeFilepath(trashPath), AssetType::Material });
+    fx.project->SerializeAssetRegistry();
+
+    // Simultaneously delete TrashMat.ixmat AND rename Assets/Mesh -> Assets/Characters
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::remove(trashPath, ec));
+    const std::filesystem::path newDir = fx.project->GetAssetDirectory() / "Characters";
+    std::filesystem::rename(fx.meshDir, newDir, ec);
+    ASSERT_FALSE(ec) << ec.message();
+
+    const auto invalid = fx.project->ValidateAssetRegistry();
+    ASSERT_EQ(invalid.size(), 1u);
+    EXPECT_EQ(invalid[0].first, hTrash);
+    EXPECT_FALSE(am->IsAssetHandleValid(hTrash));
+
+    // All moved sibling handles must survive intact
+    EXPECT_EQ(am->GetAssetHandle("Assets/Characters/Hero_BaseColor.ixtex"), fx.hTex);
+    EXPECT_EQ(am->GetAssetHandle("Assets/Characters/Hero_Mat.ixmat"), fx.hMat);
+    EXPECT_EQ(am->GetAssetHandle("Assets/Characters/Hero.ixskel"), fx.hSkel);
+    EXPECT_EQ(am->GetAssetHandle("Assets/Characters/Hero_Walk.ixanim"), fx.hAnim);
+    EXPECT_EQ(am->GetAssetHandle("Assets/Characters/Hero.skmesh"), fx.hSkMesh);
+    EXPECT_EQ(am->GetAssetHandle("Assets/Characters/Hero.ixprefab"), fx.hPrefab);
+    EXPECT_EQ(am->GetAssetHandle("Assets/Characters/Main.ixscene"), fx.hScene);
+    EXPECT_EQ(am->GetAssetHandle("Assets/Characters/HeroAI.lua"), fx.hLua);
+
+    fx.Cleanup();
 }
 

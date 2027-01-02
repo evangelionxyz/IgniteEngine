@@ -71,11 +71,13 @@ namespace ignite
         sr.EndMap(); // END Prefab
         sr.EndMap(); // END
 
-        sr.Serialize();
-
-        m_PrefabScene->SetDirtyFlag(false); // Prefab Scene
-        SetDirtyFlag(false); // Prefab
-        return true;
+        const bool ok = sr.SerializeBinary(AssetType::Prefab, handle, 1, true);
+        if (ok)
+        {
+            m_PrefabScene->SetDirtyFlag(false); // Prefab Scene
+            SetDirtyFlag(false); // Prefab
+        }
+        return ok;
     }
 
     Ref<Prefab> Prefab::Deserialize(const std::filesystem::path &filepath, Project *project)

@@ -84,13 +84,12 @@ namespace ignite
         sr.EndMap(); // Animation2D
         sr.EndMap(); // root
 
-        if (filepath.has_parent_path())
+        const bool ok = sr.SerializeBinary(AssetType::Animation2D, handle, 1, true);
+        if (!ok)
         {
-            std::error_code ec;
-            std::filesystem::create_directories(filepath.parent_path(), ec);
+            LOG_ERROR("[Animation2D] Failed to serialize to {}", filepath.string());
+            return false;
         }
-
-        sr.Serialize();
         SetDirtyFlag(false);
         LOG_INFO("[Animation2D] Serialized to {}", filepath.string());
         return true;

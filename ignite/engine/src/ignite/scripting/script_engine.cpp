@@ -90,7 +90,7 @@ namespace ignite
         std::filesystem::path mochiSharpAssemblyFilepath;
         std::filesystem::path coreAssemblyFilepath;
 
-        SignalToken solutionBuildToken;
+        SignalToken solutionBuildToken = kInvalidSignalToken;
 
         Scope<filewatch::FileWatch<std::string>> appAssemblyFileWatcher;
         std::chrono::time_point<std::chrono::file_clock> appAssemblyLastWriteTime{};
@@ -126,6 +126,8 @@ namespace ignite
         std::recursive_mutex loadMutex;
         std::thread::id mainThreadId = std::this_thread::get_id();
         std::atomic<bool> buildInFlight{ false };
+        std::atomic<bool> shuttingDown{ false };
+        std::shared_ptr<std::atomic<bool>> aliveFlag = std::make_shared<std::atomic<bool>>(true);
     };
 
     static ScriptEngineData *scriptEngineData = nullptr;
@@ -188,11 +190,17 @@ namespace ignite
     ScriptEngine::~ScriptEngine()
     {
         scriptEngine = nullptr;
-        ShutdownHostFxr();
 
         if (!scriptEngineData)
         {
             return;
+        }
+
+        // Stop accepting new async callbacks and signal any in-flight build to exit cleanly.
+        scriptEngineData->shuttingDown.store(true, std::memory_order_release);
+        if (scriptEngineData->aliveFlag)
+        {
+            scriptEngineData->aliveFlag->store(false, std::memory_order_release);
         }
 
         if (scriptEngineData->solutionBuildToken != kInvalidSignalToken)
@@ -200,6 +208,17 @@ namespace ignite
             SignalBus::Unsubscribe<SuccessResultSignal>(scriptEngineData->solutionBuildToken);
             scriptEngineData->solutionBuildToken = kInvalidSignalToken;
         }
+
+        // Join the app-assembly watcher before tearing down HostFXR or ScriptEngineData.
+        scriptEngineData->appAssemblyFileWatcher.reset();
+
+        // Wait for any in-flight AssetWorker solution build before deleting scriptEngineData / Project.
+        while (scriptEngineData->buildInFlight.load(std::memory_order_acquire))
+        {
+            scriptEngineData->buildInFlight.wait(true, std::memory_order_acquire);
+        }
+
+        ShutdownHostFxr();
 
         scriptEngineData->entityClasses.clear();
         scriptEngineData->entityScriptInstances.clear();
@@ -954,14 +973,18 @@ namespace ignite
             if (scriptEngineData->solutionBuildToken != kInvalidSignalToken)
                 return;
 
-            scriptEngineData->solutionBuildToken = SignalBus::Subscribe<SuccessResultSignal>([](const SuccessResultSignal &signal)
+            const auto alive = scriptEngineData->aliveFlag;
+            scriptEngineData->solutionBuildToken = SignalBus::Subscribe<SuccessResultSignal>([alive](const SuccessResultSignal &signal)
             {
                 if (signal.type != SignalType::ScriptEngine)
                     return;
 
-                auto handleBuildSuccess = [](bool isSuccess)
+                if (!alive || !alive->load(std::memory_order_acquire) || !scriptEngineData || scriptEngineData->shuttingDown.load(std::memory_order_acquire))
+                    return;
+
+                auto handleBuildSuccess = [alive](bool isSuccess)
                 {
-                    if (!scriptEngineData)
+                    if (!alive || !alive->load(std::memory_order_acquire) || !scriptEngineData || scriptEngineData->shuttingDown.load(std::memory_order_acquire))
                         return;
 
                     std::lock_guard<std::recursive_mutex> lock(scriptEngineData->loadMutex);
@@ -976,7 +999,7 @@ namespace ignite
                         return;
                     }
 
-                    if (!scriptEngineData->appAssemblyLoaded)
+                    if (!scriptEngineData->appAssemblyLoaded && scriptEngineData->project)
                     {
                         scriptEngineData->appAssemblyLoaded = LoadAppAssembly(scriptEngineData->project->GetScriptModulePath());
                     }
@@ -1056,21 +1079,24 @@ namespace ignite
 
         // Dispatch incremental C# build onto AssetWorker so project open never blocks the UI thread.
         // SuccessResultSignal is marshaled back to the main thread by subscribeBuildSignal().
+        // NOTE: Do NOT capture a strong Ref<Project> here — otherwise the worker lambda can become
+        // the last owner and run Project::~Project() / ScriptEngine::~ScriptEngine() on a worker thread.
+        // rawBuildProject is guaranteed alive until buildInFlight flips false because ~ScriptEngine()
+        // sets shuttingDown and waits for buildInFlight before returning.
         (void)waitForBuild;
-        if (!scriptEngineData->buildInFlight.exchange(true))
+        ScriptEngineData *data = scriptEngineData;
+        if (!data->shuttingDown.load(std::memory_order_acquire) && !data->buildInFlight.exchange(true, std::memory_order_acq_rel))
         {
-            Ref<Project> buildProject = Project::GetActive();
+            Project *rawBuildProject = data->project;
             LOG_DEBUG("Scheduling asynchronous Visual Studio Solution build (incremental)...");
-            AssetWorker::SubmitJob("Building C# Solution...", [buildProject]()
+            AssetWorker::SubmitJob("Building C# Solution...", [rawBuildProject, data]()
             {
-                if (buildProject)
+                if (!data->shuttingDown.load(std::memory_order_acquire) && rawBuildProject)
                 {
-                    buildProject->BuildSolution(false);
+                    rawBuildProject->BuildSolution(false);
                 }
-                if (scriptEngineData)
-                {
-                    scriptEngineData->buildInFlight.store(false);
-                }
+                data->buildInFlight.store(false, std::memory_order_release);
+                data->buildInFlight.notify_all();
             });
         }
         return FileStatus::Pending;
@@ -1116,6 +1142,9 @@ namespace ignite
 
     void ScriptEngine::OnAppAssemblyFileSystemEvent(const std::string &path, const filewatch::Event eventType)
     {
+        if (!scriptEngineData || scriptEngineData->shuttingDown.load(std::memory_order_acquire))
+            return;
+
         if (!scriptEngineData->assemblyReloadingPending && 
             (eventType == filewatch::Event::modified || eventType == filewatch::Event::added || eventType == filewatch::Event::renamed_new))
         {
@@ -1130,9 +1159,13 @@ namespace ignite
             }
 
             scriptEngineData->assemblyReloadingPending = true;
+            const auto alive = scriptEngineData->aliveFlag;
 
-            Application::SubmitToMainThread([]()
+            Application::SubmitToMainThread([alive]()
             {
+                if (!alive || !alive->load(std::memory_order_acquire) || !scriptEngineData || !scriptEngine || scriptEngineData->shuttingDown.load(std::memory_order_acquire))
+                    return;
+
                 if (scriptEngineData->scene && scriptEngineData->scene->IsRunning())
                 {
                     scriptEngineData->hotReloadPending = true;

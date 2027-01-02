@@ -27,9 +27,10 @@ namespace ignite
 		}
 		sr.EndMap();
 
-		sr.Serialize(filepath);
-		SetDirtyFlag(false);
-		return true;
+		const bool ok = sr.SerializeBinary(filepath, AssetType::Material2D, handle, 1, true);
+		if (ok)
+			SetDirtyFlag(false);
+		return ok;
 	}
 
 	Ref<Material2D> Material2D::Deserialize(const std::filesystem::path &filepath)

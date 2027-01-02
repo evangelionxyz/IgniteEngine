@@ -64,6 +64,10 @@ unsafe extern "C" {
     /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
     pub fn Ignite_Asset_Move(handle: u64, dest_dir: *const c_char) -> bool;
 
+    /// Renames a project asset file or directory while preserving all registry handles.
+    /// Any non-null input string must be a readable NUL-terminated C string for the duration of the call.
+    pub fn Ignite_Asset_RenamePath(old_path: *const c_char, new_path: *const c_char) -> bool;
+
     /// Reimports an asset from its source.
     pub fn Ignite_Asset_Reimport(handle: u64) -> bool;
 

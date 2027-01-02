@@ -251,15 +251,10 @@ namespace ignite
         sr.EndMap();
         sr.EndMap();
 
-        if (filepath.has_parent_path())
-        {
-            std::error_code ec;
-            std::filesystem::create_directories(filepath.parent_path(), ec);
-        }
-
-        sr.Serialize();
-        SetDirtyFlag(false);
-        return true;
+        const bool ok = sr.SerializeBinary(AssetType::AnimatorController, handle, 1, true);
+        if (ok)
+            SetDirtyFlag(false);
+        return ok;
     }
 
     Ref<AnimatorController> AnimatorController::Deserialize(const std::filesystem::path &filepath)

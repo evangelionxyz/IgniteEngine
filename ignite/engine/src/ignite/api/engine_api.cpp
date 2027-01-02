@@ -4780,6 +4780,8 @@ IGN_API bool Ignite_Asset_Rename(uint64_t handle, const char *newName)
     ignite::AssetMetaData updated = oldMeta;
     updated.filepath = project->GetProjectRelativeFilepath(dst);
     am->AssignMetaData(ignite::AssetHandle(handle), updated);
+    project->SerializeAssetRegistry();
+    ignite::EditorHostLayer::BumpSceneRevision();
     return true;
 }
 
@@ -4815,6 +4817,132 @@ IGN_API bool Ignite_Asset_Move(uint64_t handle, const char *destDir)
     ignite::AssetMetaData updated = oldMeta;
     updated.filepath = project->GetProjectRelativeFilepath(dst);
     am->AssignMetaData(ignite::AssetHandle(handle), updated);
+    project->SerializeAssetRegistry();
+    ignite::EditorHostLayer::BumpSceneRevision();
+    return true;
+}
+
+IGN_API bool Ignite_Asset_RenamePath(const char *oldPath, const char *newPath)
+{
+    ClearLastError();
+    Ref<ignite::Project> project = ignite::Project::GetActive();
+    auto *am = ignite::AssetManager::GetInstance();
+    if (!project || !am || !oldPath || !*oldPath || !newPath || !*newPath)
+    {
+        SetLastError("Active project and non-empty old/new paths are required.");
+        return false;
+    }
+
+    const std::filesystem::path projectDir = project->GetDirectory().lexically_normal();
+    const std::filesystem::path rawOld(oldPath);
+    const std::filesystem::path rawNew(newPath);
+    const std::filesystem::path src = (rawOld.is_absolute() ? rawOld : (projectDir / rawOld)).lexically_normal();
+    const std::filesystem::path dst = (rawNew.is_absolute() ? rawNew : (projectDir / rawNew)).lexically_normal();
+
+    if (!ignite::validation::IsPathContainedIn(src, projectDir)
+        || !ignite::validation::IsPathContainedIn(dst, projectDir))
+    {
+        SetLastError("Cannot rename path outside the active project directory.");
+        return false;
+    }
+
+    std::error_code ec;
+    if (!std::filesystem::exists(src, ec) || ec)
+    {
+        SetLastError("Source path does not exist.");
+        return false;
+    }
+    if (std::filesystem::exists(dst, ec) && !ec)
+    {
+        SetLastError("Destination path already exists.");
+        return false;
+    }
+
+    const bool isDirectory = std::filesystem::is_directory(src, ec);
+    const bool isRegularFile = std::filesystem::is_regular_file(src, ec);
+
+    const std::filesystem::path oldRel = project->GetProjectRelativeFilepath(src).lexically_normal();
+    const std::filesystem::path newRel = project->GetProjectRelativeFilepath(dst).lexically_normal();
+    std::string oldRelStr = oldRel.generic_string();
+    while (oldRelStr.size() > 1 && oldRelStr.back() == '/')
+        oldRelStr.pop_back();
+    auto normalizeKey = [](std::string key)
+    {
+        std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        while (key.size() > 1 && key.back() == '/')
+            key.pop_back();
+        return key;
+    };
+    const std::string oldKey = normalizeKey(oldRelStr);
+    const std::string oldPrefix = (oldKey == "/") ? "/" : (oldKey + "/");
+
+    const ignite::AssetRegistry snapshot = am->GetAssetAssetRegistry();
+    struct PendingRenameUpdate
+    {
+        ignite::AssetHandle handle;
+        ignite::AssetMetaData oldMeta;
+        ignite::AssetMetaData newMeta;
+    };
+    std::vector<PendingRenameUpdate> updates;
+    for (const auto &[h, meta] : snapshot)
+    {
+        const std::filesystem::path metaRel = project->GetProjectRelativeFilepath(meta.filepath).lexically_normal();
+        const std::string metaRelStr = metaRel.generic_string();
+        const std::string metaKey = normalizeKey(metaRelStr);
+
+        if (metaKey == oldKey)
+        {
+            ignite::AssetMetaData updated = meta;
+            updated.filepath = newRel;
+            updates.push_back({ h, meta, std::move(updated) });
+        }
+        else if (isDirectory && metaKey.rfind(oldPrefix, 0) == 0)
+        {
+            const std::filesystem::path suffix =
+                (oldKey.size() + 1 <= metaRelStr.size())
+                    ? std::filesystem::path(metaRelStr.substr(oldKey.size() + 1))
+                    : metaRel.lexically_relative(oldRel);
+            ignite::AssetMetaData updated = meta;
+            updated.filepath = (newRel / suffix).lexically_normal();
+            updates.push_back({ h, meta, std::move(updated) });
+        }
+    }
+
+    am->SuppressWatchPath(src, 1000);
+    am->SuppressWatchPath(dst, 1000);
+    for (const auto &upd : updates)
+    {
+        am->SuppressWatchPath(project->GetProjectFilepath(upd.oldMeta.filepath), 1000);
+        am->SuppressWatchPath(project->GetProjectFilepath(upd.newMeta.filepath), 1000);
+    }
+
+    std::filesystem::rename(src, dst, ec);
+    if (ec)
+    {
+        SetLastError(std::string("Failed to rename path: ") + ec.message());
+        return false;
+    }
+
+    if (isRegularFile)
+    {
+        const std::filesystem::path srcMeta = src.string() + ".meta";
+        std::error_code metaEc;
+        if (std::filesystem::exists(srcMeta, metaEc) && !metaEc)
+        {
+            const std::filesystem::path dstMeta = dst.string() + ".meta";
+            am->SuppressWatchPath(srcMeta, 1000);
+            am->SuppressWatchPath(dstMeta, 1000);
+            std::filesystem::rename(srcMeta, dstMeta, metaEc);
+        }
+    }
+
+    for (const auto &upd : updates)
+    {
+        am->AssignMetaData(upd.handle, upd.newMeta);
+    }
+
+    project->SerializeAssetRegistry();
+    ignite::EditorHostLayer::BumpSceneRevision();
     return true;
 }
 
@@ -5541,16 +5669,40 @@ IGN_API const char *Ignite_Asset_FindReferencesJson(const uint64_t *handles, int
         if (ec || fileSize == 0 || fileSize > maxBytes)
             continue;
 
-        std::ifstream in(fullPath, std::ios::binary);
-        if (!in)
-            continue;
-
         std::string buf;
-        buf.resize(static_cast<size_t>(fileSize));
-        in.read(buf.data(), static_cast<std::streamsize>(fileSize));
-        if (in.gcount() <= 0)
-            continue;
-        buf.resize(static_cast<size_t>(in.gcount()));
+        const bool isIgniteBin = scanText && ignite::IsIgniteBinaryFile(fullPath);
+        bool isDecodedJson = false;
+        if (isIgniteBin)
+        {
+            ignite::IgniteAssetHeader hdr{};
+            if (ignite::PeekAssetHeader(fullPath, hdr) && (hdr.flags & IGN_ASSET_FLAG_CBOR_PAYLOAD) != 0)
+            {
+                const ignite::JsonNode decoded = ignite::Serializer::Deserialize(fullPath);
+                if (!decoded)
+                    continue;
+                buf = decoded.GetJson().dump();
+                isDecodedJson = true;
+            }
+            else if (ext == ".ter")
+            {
+                if (!ignite::AssetJsonExporter::ExportToJson(fullPath, buf))
+                    continue;
+                isDecodedJson = true;
+            }
+        }
+
+        if (!isDecodedJson)
+        {
+            std::ifstream in(fullPath, std::ios::binary);
+            if (!in)
+                continue;
+
+            buf.resize(static_cast<size_t>(fileSize));
+            in.read(buf.data(), static_cast<std::streamsize>(fileSize));
+            if (in.gcount() <= 0)
+                continue;
+            buf.resize(static_cast<size_t>(in.gcount()));
+        }
 
         const std::string relStr = relPath.generic_string();
         const std::string nameStr = relPath.filename().string();
@@ -5558,7 +5710,7 @@ IGN_API const char *Ignite_Asset_FindReferencesJson(const uint64_t *handles, int
 
         for (const auto &t : targets)
         {
-            const bool matched = scanText
+            const bool matched = (scanText && (!isIgniteBin || isDecodedJson))
                 ? findBoundedDecimal(buf, t.decimal)
                 : (buf.find(t.rawBytes) != std::string::npos);
             if (matched)

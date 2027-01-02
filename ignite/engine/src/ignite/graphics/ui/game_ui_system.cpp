@@ -544,6 +544,10 @@ namespace ignite
                 oldRoot->RemoveEventListener(Rml::EventId::Click, &s_GlobalSfxListener, true);
                 oldRoot->RemoveEventListener(Rml::EventId::Keydown, &s_GlobalSfxListener, true);
             }
+            if (!context)
+            {
+                s_DataModels.UnbindContext(s_GameUIData.primaryContext);
+            }
         }
         s_GameUIData.primaryContext = context;
         s_DataModels.BindToContext(context);
@@ -568,19 +572,19 @@ namespace ignite
             s_GameUIData.debuggerInitialized = false;
             s_GameUIData.debuggerContext = nullptr;
         }
-        if (s_GameUIData.primaryContext == context)
+        if (context)
         {
-            if (context)
+            if (Rml::Element *root = context->GetRootElement())
             {
-                if (Rml::Element *root = context->GetRootElement())
-                {
-                    root->RemoveEventListener(Rml::EventId::Mouseover, &s_GlobalSfxListener, true);
-                    root->RemoveEventListener(Rml::EventId::Focus, &s_GlobalSfxListener, true);
-                    root->RemoveEventListener(Rml::EventId::Click, &s_GlobalSfxListener, true);
-                    root->RemoveEventListener(Rml::EventId::Keydown, &s_GlobalSfxListener, true);
-                }
+                root->RemoveEventListener(Rml::EventId::Mouseover, &s_GlobalSfxListener, true);
+                root->RemoveEventListener(Rml::EventId::Focus, &s_GlobalSfxListener, true);
+                root->RemoveEventListener(Rml::EventId::Click, &s_GlobalSfxListener, true);
+                root->RemoveEventListener(Rml::EventId::Keydown, &s_GlobalSfxListener, true);
             }
             s_DataModels.UnbindContext(context);
+        }
+        if (s_GameUIData.primaryContext == context)
+        {
             s_GameUIData.primaryContext = nullptr;
         }
     }

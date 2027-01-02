@@ -3,8 +3,7 @@
 #include "ignite_pch.hpp"
 #include "surface_audio_table.hpp"
 
-#include <nlohmann/json.hpp>
-#include <fstream>
+#include "ignite/serializer/serializer.hpp"
 
 namespace ignite
 {
@@ -33,8 +32,8 @@ namespace ignite
     {
         try
         {
-            nlohmann::json root = nlohmann::json::object();
-            nlohmann::json surfaces = nlohmann::json::object();
+            nlohmann::ordered_json root = nlohmann::ordered_json::object();
+            nlohmann::ordered_json surfaces = nlohmann::ordered_json::object();
             for (const auto &[name, e] : m_Entries)
             {
                 surfaces[name] = {
@@ -46,15 +45,12 @@ namespace ignite
             }
             root["surfaces"] = std::move(surfaces);
 
-            std::error_code ec;
-            if (filepath.has_parent_path())
-                std::filesystem::create_directories(filepath.parent_path(), ec);
-
-            std::ofstream ofs(filepath);
-            if (!ofs.is_open())
-                return false;
-            ofs << root.dump(2);
-            return true;
+            Serializer sr(filepath);
+            sr.GetRoot() = std::move(root);
+            const bool ok = sr.SerializeBinary(AssetType::SurfaceAudioTable, handle, 1, true);
+            if (ok)
+                SetDirtyFlag(false);
+            return ok;
         }
         catch (...)
         {
@@ -64,12 +60,12 @@ namespace ignite
 
     bool SurfaceAudioTable::Deserialize(const std::filesystem::path &filepath)
     {
-        std::ifstream ifs(filepath);
-        if (!ifs.is_open())
+        const JsonNode rootNode = Serializer::Deserialize(filepath);
+        if (!rootNode)
             return false;
         try
         {
-            const nlohmann::json root = nlohmann::json::parse(ifs);
+            const nlohmann::ordered_json &root = rootNode.GetJson();
             m_Entries.clear();
             if (root.contains("surfaces") && root["surfaces"].is_object())
             {
@@ -85,6 +81,8 @@ namespace ignite
                 }
             }
             SetSourcePath(filepath);
+            SetDirtyFlag(false);
+            SetReadyFlag(true);
             return true;
         }
         catch (...)

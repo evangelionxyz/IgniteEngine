@@ -423,6 +423,8 @@ namespace ignite
         params.fillMode = nri::FillMode::SOLID;
         params.cullMode = nri::CullMode::NONE;
         params.depthFunc = nri::CompareOp::LESS_EQUAL;
+        // Shader only reads a subset of VertexMeshStatic; preserve exact buffer stride/offsets.
+        params.vertexStrideOverride = static_cast<uint32_t>(sizeof(VertexMeshStatic));
 
         Ref<Shader> vertexShader = Shader::Create("resources/shaders/csm_static.vertex.hlsl", UMBRA_SHADER_TYPE_VERTEX, false);
         Ref<Shader> pixelShader = Shader::Create("resources/shaders/csm.pixel.hlsl", UMBRA_SHADER_TYPE_PIXEL, false);
@@ -567,6 +569,8 @@ namespace ignite
         params.fillMode = nri::FillMode::SOLID;
         params.cullMode = nri::CullMode::NONE;
         params.depthFunc = nri::CompareOp::LESS_EQUAL;
+        // Shader only reads a subset of VertexMeshStatic; preserve exact buffer stride/offsets.
+        params.vertexStrideOverride = static_cast<uint32_t>(sizeof(VertexMeshStatic));
 
         Ref<Shader> vertexShader = Shader::Create("resources/shaders/gi_point_shadow.vertex.hlsl", UMBRA_SHADER_TYPE_VERTEX, false);
         Ref<Shader> pixelShader = Shader::Create("resources/shaders/gi_point_shadow.pixel.hlsl", UMBRA_SHADER_TYPE_PIXEL, false);
@@ -1161,7 +1165,10 @@ namespace ignite
         csmData.maxBias = sunMaxBias;
         csmData.pcfRadius = sunPcfRadius;
         csmData.cascadeIndex = 0;
-        csmData.softShadows = sunSoftShadows ? 1 : 0;
+        csmData.softShadows = 0;
+        // Pack quality 0 (clean bilinear PCF, no wide PCSS leak across thin walls during GI bake)
+        // and the exact bake local-shadow cubemap resolution into padding.
+        csmData.padding = static_cast<float>(static_cast<int>(kBakeLocalShadowResolution) * 16);
         m_BakeShadowMap->GetGPUDataBuffer()->SetData(&csmData, sizeof(CSM_GPUData));
 
         m_ShadowSceneBuffer->SetData(&m_BaseSceneData, sizeof(m_BaseSceneData));

@@ -2469,6 +2469,8 @@ name = "ignite_core"
 version = "0.1.0"
 dependencies = [
  "bincode",
+ "ciborium",
+ "flate2",
  "rand 0.10.2",
  "serde",
  "serde_json",

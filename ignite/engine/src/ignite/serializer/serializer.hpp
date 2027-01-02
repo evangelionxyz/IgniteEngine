@@ -421,6 +421,8 @@ namespace ignite
 
         bool SerializeBinary(AssetType type, AssetHandle handle, uint16_t formatVersion = 1, bool compress = true) const;
         bool SerializeBinary(const std::filesystem::path &filepath, AssetType type, AssetHandle handle, uint16_t formatVersion = 1, bool compress = true);
+        bool SerializeBinaryWithMagic(const char typeMagic[4], AssetType type, AssetHandle handle, uint16_t formatVersion = 1, bool compress = true) const;
+        bool SerializeBinaryWithMagic(const std::filesystem::path &filepath, const char typeMagic[4], AssetType type, AssetHandle handle, uint16_t formatVersion = 1, bool compress = true);
 
         void BeginMap();
         void BeginMap(const std::string &mapName);

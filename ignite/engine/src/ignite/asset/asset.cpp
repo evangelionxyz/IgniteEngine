@@ -36,8 +36,7 @@ namespace ignite
         sr.EndMap();
 
         sr.EndMap();
-        sr.Serialize();
-        return true;
+        return sr.SerializeBinary(AssetType::Metadata, handle, 1, true);
     }
 
     std::filesystem::path Asset::GetMetaFilePath(const std::filesystem::path &assetFilepath)

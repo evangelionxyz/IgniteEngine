@@ -437,12 +437,12 @@ namespace ignite::tests
         const AssetHandle warmBounce = CreateValidationMaterial(am, 9703002ULL, "AtriumWarmSunFloor", glm::vec3(0.95f, 0.75f, 0.45f));
 
         // Open-roof sunlit atrium at z in [-0.5 .. +6.0], roofed dark corridor at z in [-8.5 .. -0.5]
-        AddValidationMesh(scene.get(), "Floor",           EMeshType::CUBE, {  0.0f, -0.2f, -1.0f }, { 2.5f, 0.2f, 7.0f }, warmBounce);
-        AddValidationMesh(scene.get(), "CorridorRoof",    EMeshType::CUBE, {  0.0f,  3.8f, -4.5f }, { 2.5f, 0.2f, 4.0f }, plasterMat);
-        AddValidationMesh(scene.get(), "LeftWall",        EMeshType::CUBE, { -2.7f,  1.8f, -1.0f }, { 0.2f, 2.0f, 7.0f }, plasterMat);
-        AddValidationMesh(scene.get(), "RightWall",       EMeshType::CUBE, {  2.7f,  1.8f, -1.0f }, { 0.2f, 2.0f, 7.0f }, plasterMat);
-        AddValidationMesh(scene.get(), "CorridorEndWall", EMeshType::CUBE, {  0.0f,  1.8f, -8.2f }, { 2.7f, 2.0f, 0.2f }, plasterMat);
-        AddValidationMesh(scene.get(), "AtriumBackWall",  EMeshType::CUBE, {  0.0f,  1.8f,  5.8f }, { 2.7f, 2.0f, 0.2f }, plasterMat);
+        AddValidationMesh(scene.get(), "Floor",           EMeshType::CUBE, {  0.0f, -0.2f, -1.0f }, { 5.8f, 0.4f, 14.8f }, warmBounce);
+        AddValidationMesh(scene.get(), "CorridorRoof",    EMeshType::CUBE, {  0.0f,  3.8f, -4.5f }, { 5.8f, 0.4f,  8.0f }, plasterMat);
+        AddValidationMesh(scene.get(), "LeftWall",        EMeshType::CUBE, { -2.7f,  1.8f, -1.0f }, { 0.4f, 4.0f, 14.8f }, plasterMat);
+        AddValidationMesh(scene.get(), "RightWall",       EMeshType::CUBE, {  2.7f,  1.8f, -1.0f }, { 0.4f, 4.0f, 14.8f }, plasterMat);
+        AddValidationMesh(scene.get(), "CorridorEndWall", EMeshType::CUBE, {  0.0f,  1.8f, -8.2f }, { 5.8f, 4.0f,  0.4f }, plasterMat);
+        AddValidationMesh(scene.get(), "AtriumBackWall",  EMeshType::CUBE, {  0.0f,  1.8f,  5.8f }, { 5.8f, 4.0f,  0.4f }, plasterMat);
 
         {
             Entity sun = SceneManager::CreateEntity(scene.get(), "AtriumSun", EntityType_Node);
@@ -556,8 +556,13 @@ namespace ignite::tests
         ASSERT_EQ(savedProbes.size(), 3u);
 
         ReflectionProbeData leftData, rightData;
-        ASSERT_TRUE(gi_io::LoadReflectionProbe(tempDir / "Baked" / leftProbe.GetComponent<ReflectionProbeComponent>().bakedAssetPath.substr(6), leftData));
-        ASSERT_TRUE(gi_io::LoadReflectionProbe(tempDir / "Baked" / rightProbe.GetComponent<ReflectionProbeComponent>().bakedAssetPath.substr(6), rightData));
+        const auto resolveProbePath = [&](const std::string &bakedPath) -> std::filesystem::path
+        {
+            const std::filesystem::path p(bakedPath);
+            return p.is_relative() ? (project->GetDirectory() / p) : p;
+        };
+        ASSERT_TRUE(gi_io::LoadReflectionProbe(resolveProbePath(leftProbe.GetComponent<ReflectionProbeComponent>().bakedAssetPath), leftData));
+        ASSERT_TRUE(gi_io::LoadReflectionProbe(resolveProbePath(rightProbe.GetComponent<ReflectionProbeComponent>().bakedAssetPath), rightData));
 
         // Left chrome probe is next to the red landmark -> R > G in its captured irradiance SH
         // Right gold probe is next to the green landmark -> G > R in its captured irradiance SH
@@ -568,7 +573,7 @@ namespace ignite::tests
 
         // Build runtime ReflectionProbeSet and test live Transform update without re-bake
         Ref<ReflectionProbeSet> probeSet = CreateRef<ReflectionProbeSet>();
-        ASSERT_TRUE(probeSet->BuildFromScene(scene.get(), tempDir));
+        ASSERT_TRUE(probeSet->BuildFromScene(scene.get(), project->GetDirectory()));
         ASSERT_EQ(probeSet->GetProbesGPU().size(), 3u);
 
         auto &rtr = rightProbe.GetComponent<TransformComponent>();

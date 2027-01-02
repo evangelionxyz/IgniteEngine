@@ -197,9 +197,9 @@ namespace ignite
         return hdr;
     }
 
-    inline bool ValidateAssetHeader(
+    inline bool ValidateAssetHeaderWithMagic(
         const IgniteAssetHeader &hdr,
-        ignite::AssetType expectedType,
+        const char expectedMagic[4],
         std::string *outError = nullptr)
     {
         if (std::memcmp(hdr.fileMagic, kIgniteAssetFileMagic, 4) != 0)
@@ -235,39 +235,55 @@ namespace ignite
             return false;
         }
 
-        if (expectedType != ignite::AssetType::Auto && expectedType != ignite::AssetType::Invalid)
+        if (expectedMagic != nullptr && std::memcmp(hdr.typeMagic, expectedMagic, 4) != 0)
         {
-            const char *expectedMagic = GetAssetTypeMagic(expectedType);
-            if (std::memcmp(hdr.typeMagic, expectedMagic, 4) != 0)
+            if (outError)
             {
-                if (outError)
-                {
-                    *outError = "Unexpected typeMagic (expected '"
-                        + std::string(expectedMagic, 4)
-                        + "', got '"
-                        + std::string(hdr.typeMagic, 4)
-                        + "')";
-                }
-                return false;
+                *outError = "Unexpected typeMagic (expected '"
+                    + std::string(expectedMagic, 4)
+                    + "', got '"
+                    + std::string(hdr.typeMagic, 4)
+                    + "')";
             }
+            return false;
+        }
 
-            const bool isTextureFamily =
-                (expectedType == ignite::AssetType::Texture || expectedType == ignite::AssetType::TextureCube)
-                && (hdr.assetType == static_cast<uint32_t>(ignite::AssetType::Texture)
-                    || hdr.assetType == static_cast<uint32_t>(ignite::AssetType::TextureCube));
+        return true;
+    }
 
-            if (!isTextureFamily && hdr.assetType != static_cast<uint32_t>(expectedType))
+    inline bool ValidateAssetHeader(
+        const IgniteAssetHeader &hdr,
+        ignite::AssetType expectedType,
+        std::string *outError = nullptr)
+    {
+        // Auto / Invalid validate the IGNA envelope only (accepts any typeMagic including "IREG").
+        if (expectedType == ignite::AssetType::Auto || expectedType == ignite::AssetType::Invalid)
+        {
+            return ValidateAssetHeaderWithMagic(hdr, nullptr, outError);
+        }
+
+        const char *expectedMagic = GetAssetTypeMagic(expectedType);
+        if (!ValidateAssetHeaderWithMagic(hdr, expectedMagic, outError))
+        {
+            return false;
+        }
+
+        const bool isTextureFamily =
+            (expectedType == ignite::AssetType::Texture || expectedType == ignite::AssetType::TextureCube)
+            && (hdr.assetType == static_cast<uint32_t>(ignite::AssetType::Texture)
+                || hdr.assetType == static_cast<uint32_t>(ignite::AssetType::TextureCube));
+
+        if (!isTextureFamily && hdr.assetType != static_cast<uint32_t>(expectedType))
+        {
+            if (outError)
             {
-                if (outError)
-                {
-                    *outError = "Unexpected assetType (expected "
-                        + std::to_string(static_cast<uint32_t>(expectedType))
-                        + ", got "
-                        + std::to_string(hdr.assetType)
-                        + ")";
-                }
-                return false;
+                *outError = "Unexpected assetType (expected "
+                    + std::to_string(static_cast<uint32_t>(expectedType))
+                    + ", got "
+                    + std::to_string(hdr.assetType)
+                    + ")";
             }
+            return false;
         }
 
         return true;

@@ -419,7 +419,13 @@ namespace ignite::tests
         EXPECT_TRUE(IsSceneGIOutOfDate(scene.get()));
 
         vol.bakeHash = h0;
-        vol.bakedAssetPath = "Baked/test.igivol";
+        const std::filesystem::path dummyGiVol = tempDir / "Baked" / "test.igivol";
+        std::filesystem::create_directories(dummyGiVol.parent_path(), ec);
+        {
+            std::ofstream out(dummyGiVol, std::ios::binary | std::ios::trunc);
+            out << "IGIV";
+        }
+        vol.bakedAssetPath = dummyGiVol.generic_string();
         EXPECT_FALSE(IsSceneGIOutOfDate(scene.get()));
         EXPECT_EQ(ComputeSceneBakeHash(scene.get()), h0);
 

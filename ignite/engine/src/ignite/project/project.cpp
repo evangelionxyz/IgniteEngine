@@ -17,6 +17,7 @@
 #include "ignite/core/time.hpp"
 #include "ignite/physics/3d/physics_3d.hpp"
 
+#include "ignite/core/asset_header.hpp"
 #include "ignite/serializer/serializer.hpp"
 #include "ignite/scene/scene.hpp"
 #include "ignite/scene/scene_manager.hpp"
@@ -306,6 +307,7 @@ R"(<Project>
 
     Project::~Project()
     {
+        m_CoreDependencyWatchers.clear();
         if (m_ScriptEngine)
         {
             delete m_ScriptEngine;
@@ -353,6 +355,36 @@ R"(<Project>
             }
         }
 
+#ifdef _WIN32
+        // std::filesystem::path::lexically_relative is case-sensitive on Windows, so handle
+        // mismatched drive-letter or directory casing (e.g. "d:/..." vs "D:/...") explicitly.
+        std::string rootStr = normalizedRoot.generic_string();
+        std::string pathStr = normalizedPath.generic_string();
+        while (rootStr.size() > 1 && rootStr.back() == '/')
+        {
+            if (rootStr.size() == 3 && rootStr[1] == ':')
+                break;
+            rootStr.pop_back();
+        }
+        const std::string lowerRoot = stringutils::ToLower(rootStr);
+        const std::string lowerPath = stringutils::ToLower(pathStr);
+        if (lowerPath == lowerRoot)
+        {
+            return {};
+        }
+        if (lowerPath.size() > lowerRoot.size() && lowerPath.compare(0, lowerRoot.size(), lowerRoot) == 0)
+        {
+            if (lowerRoot.back() == '/')
+            {
+                return std::filesystem::path(pathStr.substr(lowerRoot.size())).lexically_normal();
+            }
+            if (lowerPath[lowerRoot.size()] == '/')
+            {
+                return std::filesystem::path(pathStr.substr(lowerRoot.size() + 1)).lexically_normal();
+            }
+        }
+#endif
+
         return normalizedPath;
     }
 
@@ -373,30 +405,13 @@ R"(<Project>
         if (!assetManager)
             return invalidRegistry;
 
-        bool changed = false;
-        const AssetRegistry registrySnapshot = assetManager->GetAssetAssetRegistry();
-        for (const auto &[handle, metadata] : registrySnapshot)
+        const auto normalizeKey = [](const std::filesystem::path &path) -> std::string
         {
-            std::error_code ec;
-            const std::filesystem::path filepath = GetProjectFilepath(metadata.filepath);
-            const std::string ext = metadata.filepath.extension().string();
-            if (metadata.filepath.empty()
-                || IsRawMeshSourceType(metadata.type)
-                || IsRawMeshSourceExtension(ext)
-                || !std::filesystem::exists(filepath, ec)
-                || ec)
-            {
-                invalidRegistry.emplace_back(handle, metadata);
-            }
-        }
-
-        // Remove through AssetManager so both the registry and path index stay in sync.
-        for (const auto &[handle, metadata] : invalidRegistry)
-        {
-            (void)metadata;
-            assetManager->RemoveAsset(handle);
-            changed = true;
-        }
+            std::string key = stringutils::ToLower(path.lexically_normal().generic_string());
+            while (key.size() > 1 && key.back() == '/')
+                key.pop_back();
+            return key;
+        };
 
         const auto excludedDirectory = [](const std::string &name)
         {
@@ -411,6 +426,19 @@ R"(<Project>
             return filename == "assetregistry.ixreg" || filename == "premake5.lua"
                 || extension == ".meta" || extension == ".slnx" || extension == ".ixproj";
         };
+
+        // Pass 1: Scan disk FIRST before removing any missing entries from the registry.
+        struct DiskAsset
+        {
+            std::filesystem::path relativePath;
+            std::filesystem::path absPath;
+            AssetType assetType = AssetType::Invalid;
+            std::string lowerRelKey;
+            std::string lowerFilename;
+        };
+
+        std::vector<DiskAsset> diskAssets;
+        std::unordered_map<std::string, size_t> diskIndexByKey;
 
         std::error_code scanError;
         std::vector<std::filesystem::directory_iterator> directories;
@@ -465,37 +493,320 @@ R"(<Project>
                         && !IsRawMeshSourceType(assetType)
                         && !IsRawMeshSourceExtension(extension))
                     {
-                        const AssetHandle handle = assetManager->GetAssetHandle(relativePath);
-                        if (handle == AssetHandle(0))
-                        {
-                            AssetHandle newHandle;
-                            do
-                            {
-                                newHandle = AssetHandle();
-                            } while (newHandle == AssetHandle(0) || assetManager->IsAssetHandleValid(newHandle));
+                        DiskAsset da;
+                        da.relativePath = relativePath;
+                        da.absPath = path;
+                        da.assetType = assetType;
+                        da.lowerRelKey = normalizeKey(relativePath);
+                        da.lowerFilename = stringutils::ToLower(relativePath.filename().string());
 
-                            AssetMetaData metadata;
-                            metadata.type = assetType;
-                            metadata.filepath = relativePath;
-                            assetManager->AssignMetaData(newHandle, metadata);
-                            changed = true;
-                        }
-                        else
+                        const size_t idx = diskAssets.size();
+                        if (diskIndexByKey.emplace(da.lowerRelKey, idx).second)
                         {
-                            const AssetMetaData existing = assetManager->GetMetaData(handle);
-                            const std::filesystem::path existingPath = existing.filepath.lexically_normal();
-                            if (existingPath != relativePath || existing.type != assetType)
-                            {
-                                AssetMetaData corrected = existing;
-                                corrected.filepath = relativePath;
-                                corrected.type = assetType;
-                                assetManager->AssignMetaData(handle, corrected);
-                                changed = true;
-                            }
+                            diskAssets.push_back(std::move(da));
                         }
                     }
                 }
             }
+        }
+
+        // Pass 2: Classify existing registry entries BEFORE removing anything.
+        bool changed = false;
+        const AssetRegistry registrySnapshot = assetManager->GetAssetAssetRegistry();
+        std::unordered_set<AssetHandle> keptHandles;
+        std::unordered_set<size_t> matchedDiskIndices;
+        std::map<AssetHandle, AssetMetaData> missingByHandle;
+
+        for (const auto &[handle, metadata] : registrySnapshot)
+        {
+            const std::string ext = metadata.filepath.extension().string();
+            const bool isInvalidType = metadata.filepath.empty()
+                || IsRawMeshSourceType(metadata.type)
+                || IsRawMeshSourceExtension(ext);
+            if (isInvalidType)
+            {
+                missingByHandle.emplace(handle, metadata);
+                continue;
+            }
+
+            const std::filesystem::path rel = GetProjectRelativeFilepath(metadata.filepath).lexically_normal();
+            const std::string relKey = normalizeKey(rel);
+            const auto diskIt = diskIndexByKey.find(relKey);
+            if (diskIt != diskIndexByKey.end())
+            {
+                const size_t idx = diskIt->second;
+                keptHandles.insert(handle);
+                matchedDiskIndices.insert(idx);
+
+                const DiskAsset &da = diskAssets[idx];
+                if (metadata.filepath.lexically_normal() != da.relativePath || metadata.type != da.assetType)
+                {
+                    AssetMetaData corrected = metadata;
+                    corrected.filepath = da.relativePath;
+                    corrected.type = da.assetType;
+                    assetManager->AssignMetaData(handle, corrected);
+                    changed = true;
+                }
+            }
+            else
+            {
+                missingByHandle.emplace(handle, metadata);
+            }
+        }
+
+        // Pass 3: Resolve unregistered disk files with handle recovery.
+        std::unordered_set<AssetHandle> claimedHandles = keptHandles;
+        std::map<std::pair<std::string, std::string>, size_t> dirRenameVotes;
+
+        const auto recordDirRename = [&](const std::filesystem::path &oldRel, const std::filesystem::path &newRel)
+        {
+            std::filesystem::path oldDir = oldRel.lexically_normal().parent_path();
+            std::filesystem::path newDir = newRel.lexically_normal().parent_path();
+            while (!oldDir.empty() && !newDir.empty())
+            {
+                const std::string oldDirKey = normalizeKey(oldDir);
+                const std::string newDirKey = normalizeKey(newDir);
+                if (oldDirKey == newDirKey || oldDirKey.empty() || newDirKey.empty())
+                    break;
+
+                dirRenameVotes[{ oldDirKey, newDirKey }]++;
+
+                const std::string oldLeaf = stringutils::ToLower(oldDir.filename().string());
+                const std::string newLeaf = stringutils::ToLower(newDir.filename().string());
+                if (oldLeaf != newLeaf)
+                    break;
+
+                oldDir = oldDir.parent_path();
+                newDir = newDir.parent_path();
+            }
+        };
+
+        std::vector<size_t> remainingUnmatched;
+        std::unordered_set<size_t> duplicateClaimedDiskIndices;
+
+        // Sub-pass 3a: Recover handles from IGNA headers and legacy .meta sidecars.
+        for (size_t idx = 0; idx < diskAssets.size(); ++idx)
+        {
+            if (matchedDiskIndices.contains(idx))
+                continue;
+
+            const DiskAsset &da = diskAssets[idx];
+            AssetHandle candidate = AssetHandle(0);
+
+            IgniteAssetHeader hdr{};
+            if (PeekAssetHeader(da.absPath, hdr) && hdr.assetHandle != 0)
+            {
+                candidate = AssetHandle(hdr.assetHandle);
+            }
+            else
+            {
+                std::error_code ec;
+                const std::filesystem::path metaPath = da.absPath.string() + ".meta";
+                if (std::filesystem::exists(metaPath, ec) && !ec)
+                {
+                    JsonNode metaNode = Serializer::Deserialize(metaPath);
+                    if (metaNode && metaNode["ASSET_HANDLE"])
+                    {
+                        candidate = AssetHandle(metaNode["ASSET_HANDLE"].as<uint64_t>(0));
+                    }
+                }
+            }
+
+            if (candidate != AssetHandle(0))
+            {
+                if (!claimedHandles.contains(candidate))
+                {
+                    AssetMetaData updated;
+                    if (auto missingIt = missingByHandle.find(candidate); missingIt != missingByHandle.end())
+                    {
+                        updated = missingIt->second;
+                        recordDirRename(missingIt->second.filepath, da.relativePath);
+                        missingByHandle.erase(missingIt);
+                    }
+                    updated.filepath = da.relativePath;
+                    updated.type = da.assetType;
+                    assetManager->AssignMetaData(candidate, updated);
+                    claimedHandles.insert(candidate);
+                    changed = true;
+                    continue;
+                }
+                else
+                {
+                    // Duplicate copy of an already-kept/claimed binary asset: mint a fresh handle in 3c.
+                    duplicateClaimedDiskIndices.insert(idx);
+                }
+            }
+
+            remainingUnmatched.push_back(idx);
+        }
+
+        // Sub-pass 3b: Recover non-IGNA files via inferred directory-rename mappings, then unique (type, filename).
+        if (!remainingUnmatched.empty() && !missingByHandle.empty())
+        {
+            struct DirRenameRule
+            {
+                std::string oldDir;
+                std::string newDir;
+                size_t votes = 0;
+            };
+            std::vector<DirRenameRule> rules;
+            rules.reserve(dirRenameVotes.size());
+            for (const auto &[pair, votes] : dirRenameVotes)
+                rules.push_back({ pair.first, pair.second, votes });
+
+            std::sort(rules.begin(), rules.end(), [](const DirRenameRule &a, const DirRenameRule &b)
+            {
+                if (a.votes != b.votes)
+                    return a.votes > b.votes;
+                return a.oldDir.size() > b.oldDir.size();
+            });
+
+            // Build lookup from normalized missing relative path -> handle (excluding invalid/raw mesh source).
+            std::unordered_map<std::string, AssetHandle> missingByKey;
+            for (const auto &[h, meta] : missingByHandle)
+            {
+                if (meta.filepath.empty()
+                    || IsRawMeshSourceType(meta.type)
+                    || IsRawMeshSourceExtension(meta.filepath.extension().string()))
+                {
+                    continue;
+                }
+                const std::string key = normalizeKey(GetProjectRelativeFilepath(meta.filepath));
+                missingByKey.emplace(key, h);
+            }
+
+            std::vector<size_t> afterDirMatch;
+            afterDirMatch.reserve(remainingUnmatched.size());
+
+            for (size_t idx : remainingUnmatched)
+            {
+                if (duplicateClaimedDiskIndices.contains(idx))
+                {
+                    afterDirMatch.push_back(idx);
+                    continue;
+                }
+
+                const DiskAsset &da = diskAssets[idx];
+                bool matched = false;
+                for (const DirRenameRule &rule : rules)
+                {
+                    const std::string newPrefix = rule.newDir + "/";
+                    if (da.lowerRelKey.rfind(newPrefix, 0) != 0)
+                        continue;
+
+                    const std::string expectedOldKey = rule.oldDir + da.lowerRelKey.substr(rule.newDir.size());
+                    const auto missKeyIt = missingByKey.find(expectedOldKey);
+                    if (missKeyIt == missingByKey.end())
+                        continue;
+
+                    const AssetHandle h = missKeyIt->second;
+                    const auto missingIt = missingByHandle.find(h);
+                    if (missingIt == missingByHandle.end() || missingIt->second.type != da.assetType || claimedHandles.contains(h))
+                        continue;
+
+                    AssetMetaData updated = missingIt->second;
+                    updated.filepath = da.relativePath;
+                    updated.type = da.assetType;
+                    assetManager->AssignMetaData(h, updated);
+                    claimedHandles.insert(h);
+                    missingByKey.erase(missKeyIt);
+                    missingByHandle.erase(missingIt);
+                    changed = true;
+                    matched = true;
+                    break;
+                }
+
+                if (!matched)
+                    afterDirMatch.push_back(idx);
+            }
+
+            // Fallback: unique (assetType, lowercaseFilename) match across remaining missing vs unmatched disk files.
+            using NameKey = std::pair<int, std::string>;
+            std::map<NameKey, std::vector<AssetHandle>> missingByTypeName;
+            for (const auto &[h, meta] : missingByHandle)
+            {
+                if (meta.filepath.empty()
+                    || IsRawMeshSourceType(meta.type)
+                    || IsRawMeshSourceExtension(meta.filepath.extension().string()))
+                {
+                    continue;
+                }
+                const std::string fname = stringutils::ToLower(meta.filepath.filename().string());
+                missingByTypeName[{ static_cast<int>(meta.type), fname }].push_back(h);
+            }
+
+            std::map<NameKey, size_t> diskCountByTypeName;
+            for (size_t idx : afterDirMatch)
+            {
+                if (duplicateClaimedDiskIndices.contains(idx))
+                    continue;
+                const DiskAsset &da = diskAssets[idx];
+                diskCountByTypeName[{ static_cast<int>(da.assetType), da.lowerFilename }]++;
+            }
+
+            std::vector<size_t> afterUniqueMatch;
+            afterUniqueMatch.reserve(afterDirMatch.size());
+            for (size_t idx : afterDirMatch)
+            {
+                if (duplicateClaimedDiskIndices.contains(idx))
+                {
+                    afterUniqueMatch.push_back(idx);
+                    continue;
+                }
+
+                const DiskAsset &da = diskAssets[idx];
+                const NameKey nameKey{ static_cast<int>(da.assetType), da.lowerFilename };
+                const auto missVecIt = missingByTypeName.find(nameKey);
+                if (missVecIt != missingByTypeName.end()
+                    && missVecIt->second.size() == 1
+                    && diskCountByTypeName[nameKey] == 1)
+                {
+                    const AssetHandle h = missVecIt->second.front();
+                    const auto missingIt = missingByHandle.find(h);
+                    if (missingIt != missingByHandle.end() && !claimedHandles.contains(h))
+                    {
+                        AssetMetaData updated = missingIt->second;
+                        recordDirRename(missingIt->second.filepath, da.relativePath);
+                        updated.filepath = da.relativePath;
+                        updated.type = da.assetType;
+                        assetManager->AssignMetaData(h, updated);
+                        claimedHandles.insert(h);
+                        missingByHandle.erase(missingIt);
+                        changed = true;
+                        continue;
+                    }
+                }
+
+                afterUniqueMatch.push_back(idx);
+            }
+
+            remainingUnmatched.swap(afterUniqueMatch);
+        }
+
+        // Sub-pass 3c: Mint fresh handles for truly new files and duplicate copies.
+        for (size_t idx : remainingUnmatched)
+        {
+            const DiskAsset &da = diskAssets[idx];
+            AssetHandle newHandle;
+            do
+            {
+                newHandle = AssetHandle();
+            } while (newHandle == AssetHandle(0) || claimedHandles.contains(newHandle) || assetManager->IsAssetHandleValid(newHandle));
+
+            AssetMetaData metadata;
+            metadata.type = da.assetType;
+            metadata.filepath = da.relativePath;
+            assetManager->AssignMetaData(newHandle, metadata);
+            claimedHandles.insert(newHandle);
+            changed = true;
+        }
+
+        // Pass 4: Prune ONLY genuinely deleted or invalid entries remaining in missingByHandle.
+        for (const auto &[handle, metadata] : missingByHandle)
+        {
+            invalidRegistry.emplace_back(handle, metadata);
+            assetManager->RemoveAsset(handle);
+            changed = true;
         }
 
         if (changed)
@@ -528,7 +839,7 @@ R"(<Project>
         }
         assetSr.EndSequence();
         assetSr.EndMap();
-        assetSr.Serialize();
+        assetSr.SerializeBinaryWithMagic(kIgniteAssetRegistryTypeMagic, AssetType::Metadata, AssetHandle(0), 1, true);
     }
 
     const std::string Project::GetAssetDisplayName(AssetHandle handle) const

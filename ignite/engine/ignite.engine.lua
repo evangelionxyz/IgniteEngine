@@ -113,6 +113,12 @@ project "Ignite.Engine"
         "RMLUI_SDL_VERSION_MAJOR=3",
     }
 
+    -- Copy resource directory
+    filter {}
+    postbuildcommands {
+        copy_dir("%{wks.location}/ignite/editor/resources", "%{cfg.targetdir}/resources"),
+    }
+
     -- build rust, SDL, and FastNoise2
     filter { "configurations:Debug or Debug-Profiling", "system:windows" }
         libdirs { "%{wks.location}/crates/target/debug" }

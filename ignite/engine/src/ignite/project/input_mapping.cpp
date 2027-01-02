@@ -4,7 +4,7 @@
 #include "input_mapping.hpp"
 #include "ignite/core/application.hpp"
 
-#include "nlohmann/json.hpp"
+#include "ignite/serializer/serializer.hpp"
 
 namespace ignite
 {
@@ -41,59 +41,57 @@ namespace ignite
 
 	bool InputMapping::Serialize(const std::filesystem::path &filepath)
 	{
-		nlohmann::json j;
+		nlohmann::ordered_json j = nlohmann::ordered_json::object();
 		j["Version"] = 1;
 		j["AssetType"] = static_cast<int>(GetAssetType());
 		j["AssetHandle"] = static_cast<uint64_t>(handle);
 
-		nlohmann::json keysJson = nlohmann::json::object();
+		nlohmann::ordered_json keysJson = nlohmann::ordered_json::object();
 		for (const auto &[key, action] : m_KeyMappings)
 		{
 			keysJson[std::to_string(key)] = action;
 		}
-		j["KeyMappings"] = keysJson;
+		j["KeyMappings"] = std::move(keysJson);
 
-		nlohmann::json mouseJson = nlohmann::json::object();
+		nlohmann::ordered_json mouseJson = nlohmann::ordered_json::object();
 		for (const auto &[button, action] : m_MouseMappings)
 		{
 			mouseJson[std::to_string(button)] = action;
 		}
-		j["MouseMappings"] = mouseJson;
+		j["MouseMappings"] = std::move(mouseJson);
 
-		nlohmann::json joyJson = nlohmann::json::object();
+		nlohmann::ordered_json joyJson = nlohmann::ordered_json::object();
 		for (const auto &[button, action] : m_JoystickMappings)
 		{
 			joyJson[std::to_string(button)] = action;
 		}
-		j["JoystickMappings"] = joyJson;
+		j["JoystickMappings"] = std::move(joyJson);
 
-		std::string serialized = j.dump(4);
-		std::ofstream file(filepath.generic_string(), std::ios::out | std::ios::trunc);
-		file << serialized;
-		file.close();
-
-		return true;
+		Serializer sr(filepath);
+		sr.GetRoot() = std::move(j);
+		const bool ok = sr.SerializeBinary(AssetType::InputMapping, handle, 1, true);
+		if (ok)
+			SetDirtyFlag(false);
+		return ok;
 	}
 
 	Ref<InputMapping> InputMapping::Deserialize(const std::filesystem::path &filepath)
 	{
-		std::ifstream file(filepath.generic_string(), std::ios::in);
-		if (!file.is_open())
-		{
-			return nullptr;
-		}
-		
-		nlohmann::json j = nlohmann::json::parse(file, nullptr, false);
-		if (j.is_discarded())
+		const JsonNode jNode = Serializer::Deserialize(filepath);
+		if (!jNode)
 		{
 			return nullptr;
 		}
 
+		const nlohmann::ordered_json &j = jNode.GetJson();
 		Ref<InputMapping> mapping = CreateRef<InputMapping>();
 		int engineVersion = 0;
 
 		if (j.contains("Version")) j["Version"].get_to(engineVersion);
-		if (j.contains("AssetHandle")) j["AssetHandle"].get_to((uint64_t&)mapping->handle);
+		if (j.contains("AssetHandle"))
+		{
+			mapping->handle = AssetHandle(j["AssetHandle"].get<uint64_t>());
+		}
 
 		if (j.contains("KeyMappings") && j["KeyMappings"].is_object())
 		{
@@ -134,6 +132,8 @@ namespace ignite
 			}
 		}
 
+		mapping->SetReadyFlag(true);
+		mapping->SetDirtyFlag(false);
 		return mapping;
 	}
 

@@ -206,7 +206,7 @@ namespace ignite
         if (m_LastTotalLightingPower >= 0.0f)
         {
             const bool directTurnedOff = (params.totalDirectPower <= 1e-4f && m_LastTotalDirectPower > 1e-4f);
-            const bool majorDrop = (totalPower < m_LastTotalLightingPower * 0.35f);
+            const bool majorDrop = (totalPower < m_LastTotalLightingPower * 0.50f);
             if (directTurnedOff || majorDrop)
             {
                 m_PatchCache.RequestClearSH();
@@ -330,6 +330,7 @@ namespace ignite
         }
         m_PatchCache.Shutdown();
         m_SceneAccel.Shutdown();
+        Texture::ClearRetiredStagingBuffers(0, true);
         m_Initialized = false;
     }
 

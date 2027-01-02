@@ -3229,6 +3229,21 @@ impl EngineBridge {
         ok
     }
 
+    /// Renames a project asset file or directory while preserving all registry handles.
+    pub fn rename_path(&self, old_path: &std::path::Path, new_path: &std::path::Path) -> bool {
+        let (Ok(c_old), Ok(c_new)) = (
+            CString::new(old_path.to_string_lossy().as_bytes()),
+            CString::new(new_path.to_string_lossy().as_bytes()),
+        ) else {
+            return false;
+        };
+        let ok = self.initialized && unsafe { Ignite_Asset_RenamePath(c_old.as_ptr(), c_new.as_ptr()) };
+        if ok {
+            self.invalidate_asset_registry_cache();
+        }
+        ok
+    }
+
     /// Resets the shared thumbnail cache frame budget (called once per thumbnail poll tick).
     pub fn begin_thumbnail_frame(&self, budget: usize) {
         self.thumbnails.borrow_mut().begin_frame(budget);

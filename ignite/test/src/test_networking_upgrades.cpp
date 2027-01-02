@@ -10,6 +10,8 @@
 #include <ignite/scene/scene_manager.hpp>
 #include <ignite/scene/entity.hpp>
 #include <ignite/scene/component.hpp>
+#include "ignite/core/asset_header.hpp"
+#include "ignite/serializer/asset_json_exporter.hpp"
 #include <ignite/serializer/scene_serializer.hpp>
 
 #include <filesystem>
@@ -78,10 +80,10 @@ TEST(NetworkingUpgrades, NetworkIdentitySerializationOmitsRuntimeOwnershipAndId)
         SceneSerializer serializer(scene, proj.get());
         ASSERT_TRUE(serializer.Serialize(scenePath));
 
-        std::ifstream serializedFile(scenePath);
-        ASSERT_TRUE(serializedFile.is_open());
-        const std::string serializedScene{
-            std::istreambuf_iterator<char>(serializedFile), std::istreambuf_iterator<char>() };
+        EXPECT_TRUE(IsIgniteBinaryFile(scenePath));
+        std::string serializedScene;
+        std::string exportErr;
+        ASSERT_TRUE(AssetJsonExporter::ExportToJson(scenePath, serializedScene, &exportErr)) << exportErr;
         EXPECT_EQ(serializedScene.find("\"NetId\""), std::string::npos);
         EXPECT_EQ(serializedScene.find("\"OwnerClient\""), std::string::npos);
     }
