@@ -91,7 +91,12 @@ CardPSOutput main(CardVSOutput input, bool isFrontFace : SV_IsFrontFace)
         float3 B = (dot(bitangent, input.bitangent) < 0.0f) ? -bitangent : bitangent;
 
         Texture2D normalMapTex = ResourceDescriptorHeap[SafeBindlessIndex(material.normalTextureIndex)];
-        float3 tN = normalMapTex.Sample(sampler0, tiledUV).rgb * 2.0f - 1.0f;
+        float4 normalTexSample = normalMapTex.Sample(sampler0, tiledUV);
+        float2 nXY = normalTexSample.rg * 2.0f - 1.0f;
+        float nZ = (normalTexSample.b < 0.001f)
+            ? sqrt(saturate(1.0f - dot(nXY, nXY)))
+            : (normalTexSample.b * 2.0f - 1.0f);
+        float3 tN = float3(nXY, nZ);
         tN.xy *= material.normalScale;
         N = normalize(T * tN.x + B * tN.y + N * tN.z);
     }

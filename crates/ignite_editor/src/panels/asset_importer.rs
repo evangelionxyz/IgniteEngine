@@ -106,7 +106,7 @@ pub fn classify_import_path(path: &Path) -> Option<ImportAssetKind> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
         // Textures
-        "png" | "jpg" | "jpeg" | "exr" | "hdr" | "tga" => Some(ImportAssetKind::Texture),
+        "png" | "jpg" | "jpeg" | "exr" | "hdr" | "tga" | "dds" => Some(ImportAssetKind::Texture),
         // Audio
         "mp3" | "flac" | "wav" => Some(ImportAssetKind::Audio),
         // Fonts
@@ -133,7 +133,7 @@ pub fn all_supported_filters() -> Vec<FileDialogFilter> {
         FileDialogFilter {
             name: "All Supported Assets".into(),
             extensions: vec![
-                "fbx", "gltf", "glb", "obj", "png", "jpg", "jpeg", "hdr", "exr", "tga", "wav",
+                "fbx", "gltf", "glb", "obj", "png", "jpg", "jpeg", "hdr", "exr", "tga", "dds", "wav",
                 "mp3", "flac", "ttf", "otf", "rml", "rcss", "html", "htm", "css", "lua", "cs",
                 "hlsl", "mesh", "skmesh", "ixanim", "ixloco", "ixskel", "bsp", "mtg", "ixmat",
                 "ixmat2d", "ixenv", "ixsp", "anim2d", "ac", "ac2d", "ter", "wdgt", "ixscene",
@@ -152,7 +152,7 @@ pub fn all_supported_filters() -> Vec<FileDialogFilter> {
         },
         FileDialogFilter {
             name: "Textures".into(),
-            extensions: ["png", "jpg", "jpeg", "hdr", "exr", "tga"]
+            extensions: ["png", "jpg", "jpeg", "hdr", "exr", "tga", "dds"]
                 .into_iter()
                 .map(Into::into)
                 .collect(),

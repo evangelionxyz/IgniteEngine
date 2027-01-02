@@ -3,10 +3,12 @@
 #include "ignite_pch.hpp"
 
 #include "texture.hpp"
+#include "texture_streamer.hpp"
 #include "bindless_system.hpp"
 #include "ignite/core/application.hpp"
 #include "ignite/core/device/device_manager.hpp"
 #include "ignite/core/profiler/profiler.hpp"
+#include "ignite/core/worker_manager.hpp"
 #include "ignite/graphics/gpu_upload_sync.hpp"
 #include "ignite/imgui/imgui_nri.hpp"
 #include "ignite/project/project.hpp"
@@ -109,8 +111,15 @@ namespace ignite
             nri::Descriptor *descriptor = nullptr;
         };
 
+        struct RetiredTexture
+        {
+            uint64_t retiredFrame = 0;
+            nri::Texture *texture = nullptr;
+        };
+
         std::vector<RetiredStagingBuffer> s_RetiredStagingBuffers;
         std::vector<RetiredDescriptor> s_RetiredDescriptors;
+        std::vector<RetiredTexture> s_RetiredTextures;
         std::mutex s_RetiredStagingMutex;
         std::atomic<uint64_t> s_StagingCurrentFrame{ 0 };
 
@@ -127,11 +136,12 @@ namespace ignite
     TextureCreateInfo Texture::GetDefaultCreateInfo(const AssetMetaData &metadata)
     {
         TextureCreateInfo createInfo;
-        const std::string extension = metadata.filepath.extension().string();
-        const bool isHDR = extension == ".hdr";
+        const std::string extension = texture_utils::ToLowerCopy(metadata.filepath.extension().string());
+        const bool isHDR = extension == ".hdr" || extension == ".exr";
+        const bool isDDS = extension == ".dds";
 
-        createInfo.format = isHDR ? nri::Format::RGBA32_SFLOAT : nri::Format::RGBA8_UNORM;
-        createInfo.mipLevels = isHDR ? 1 : 4;
+        createInfo.format = isDDS ? nri::Format::UNKNOWN : (isHDR ? nri::Format::RGBA32_SFLOAT : nri::Format::RGBA8_UNORM);
+        createInfo.mipLevels = isDDS ? 0 : (isHDR ? 1 : 4);
         createInfo.flip = isHDR;
         createInfo.initialAccess = nri::AccessBits::SHADER_RESOURCE;
         createInfo.initialLayout = nri::Layout::SHADER_RESOURCE;
@@ -245,7 +255,8 @@ namespace ignite
 
     size_t Texture::GetApproxSizeBytes() const
     {
-        const size_t bytesPerPixel = texture_utils::GetBytesPerPixel(m_CreateInfo.format);
+        const uint32_t blockSizeBytes = texture_utils::GetBlockSizeBytes(m_CreateInfo.format);
+        const size_t bytesPerPixel = (blockSizeBytes == 0) ? texture_utils::GetBytesPerPixel(m_CreateInfo.format) : 0;
 
         const size_t width = static_cast<size_t>(std::max(m_CreateInfo.width, 1u));
         const size_t height = static_cast<size_t>(std::max(m_CreateInfo.height, 1u));
@@ -253,14 +264,24 @@ namespace ignite
         const size_t arraySize = static_cast<size_t>(std::max(m_CreateInfo.arraySize, 1u));
         const size_t sampleCount = static_cast<size_t>(std::max(m_CreateInfo.sampleCount, 1u));
         const size_t mipLevels = static_cast<size_t>(std::max(m_CreateInfo.mipLevels, 1u));
+        const size_t startMip = std::min<size_t>(m_HandleBaseMip, mipLevels - 1u);
 
         size_t total = 0;
-        size_t mipWidth = width;
-        size_t mipHeight = height;
-        size_t mipDepth = depth;
-        for (size_t mip = 0; mip < mipLevels; ++mip)
+        size_t mipWidth = std::max<size_t>(1, width >> startMip);
+        size_t mipHeight = std::max<size_t>(1, height >> startMip);
+        size_t mipDepth = std::max<size_t>(1, depth >> startMip);
+        for (size_t mip = startMip; mip < mipLevels; ++mip)
         {
-            total += mipWidth * mipHeight * mipDepth * bytesPerPixel;
+            if (blockSizeBytes > 0)
+            {
+                const size_t bx = std::max<size_t>(1, (mipWidth + 3u) / 4u);
+                const size_t by = std::max<size_t>(1, (mipHeight + 3u) / 4u);
+                total += bx * by * mipDepth * blockSizeBytes;
+            }
+            else
+            {
+                total += mipWidth * mipHeight * mipDepth * bytesPerPixel;
+            }
             mipWidth = std::max<size_t>(1, mipWidth / 2);
             mipHeight = std::max<size_t>(1, mipHeight / 2);
             mipDepth = std::max<size_t>(1, mipDepth / 2);
@@ -315,6 +336,86 @@ namespace ignite
             return;
         }
 
+        if (texture_utils::IsDdsFile(filepath))
+        {
+            if (!DDSLoader::ReadHeader(filepath, m_DDSInfo))
+            {
+                LOG_ERROR("[Texture] Failed to parse DDS header '{}'", filepath.generic_string());
+                return;
+            }
+
+            if (DDSLoader::IsSRGBFormat(m_CreateInfo.format))
+            {
+                m_DDSInfo.format = DDSLoader::ToSRGBFormat(m_DDSInfo.format);
+            }
+
+            m_CreateInfo.width = m_DDSInfo.width;
+            m_CreateInfo.height = m_DDSInfo.height;
+            m_CreateInfo.depth = m_DDSInfo.depth;
+            m_CreateInfo.mipLevels = m_DDSInfo.mipLevels;
+            m_CreateInfo.arraySize = m_DDSInfo.arraySize;
+            m_CreateInfo.isCubeMap = m_DDSInfo.isCubeMap;
+            m_CreateInfo.format = m_DDSInfo.format;
+
+            const bool streamable = !m_CreateInfo.isRenderTarget
+                && !m_CreateInfo.isCubeMap
+                && !m_CreateInfo.keepCpuData
+                && m_CreateInfo.dimension == nri::TextureType::TEXTURE_2D
+                && m_CreateInfo.arraySize == 1
+                && m_CreateInfo.width >= 256
+                && m_CreateInfo.height >= 256
+                && m_CreateInfo.mipLevels >= 4;
+
+            if (streamable)
+            {
+                InitializeStreamingMetadata();
+                m_HasDDSBacking = true;
+                m_ResidentMipOffset = m_TailMipOffset;
+                m_DesiredMipOffset = m_TailMipOffset;
+                m_HandleBaseMip = m_TailMipOffset;
+
+                const uint32_t tailCount = m_CreateInfo.mipLevels - m_TailMipOffset;
+                if (!DDSLoader::ReadMipRange(filepath, m_DDSInfo, m_TailMipOffset, tailCount, m_PreparedMipChain))
+                {
+                    LOG_ERROR("[Texture] Failed to read DDS tail mips for '{}'", filepath.generic_string());
+                    m_HasDDSBacking = false;
+                    return;
+                }
+                if (m_CreateInfo.flip)
+                {
+                    DDSLoader::FlipMipsVertical(m_PreparedMipChain, m_CreateInfo.format);
+                }
+                m_UploadDataPrepared = true;
+                m_EstimatedGPUBytes = CalculateEstimatedGPUBytes(m_ResidentMipOffset);
+            }
+            else
+            {
+                m_HasDDSBacking = false;
+                m_HandleBaseMip = 0;
+                m_ResidentMipOffset = 0;
+                m_DesiredMipOffset = 0;
+                if (!DDSLoader::ReadMipRange(filepath, m_DDSInfo, 0, m_CreateInfo.mipLevels, m_PreparedMipChain))
+                {
+                    LOG_ERROR("[Texture] Failed to read DDS mip chain for '{}'", filepath.generic_string());
+                    return;
+                }
+                if (m_CreateInfo.flip)
+                {
+                    DDSLoader::FlipMipsVertical(m_PreparedMipChain, m_CreateInfo.format);
+                }
+                m_UploadDataPrepared = true;
+                m_EstimatedGPUBytes = CalculateEstimatedGPUBytes(0);
+            }
+
+            if (!m_CreateInfo.deferGpuCreate)
+            {
+                CreateTextureHandle();
+                SetData(cmd, 0, 0);
+                m_Ready = true;
+            }
+            return;
+        }
+
         if (texture_utils::IsExrFile(filepath))
         {
             if (m_CreateInfo.format == nri::Format::UNKNOWN)
@@ -365,10 +466,29 @@ namespace ignite
                     }
                     return;
                 }
-                const uint64_t dataSize = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * channels;
-                m_Buffer.resize(dataSize);
-                memcpy(m_Buffer.data(), pixelData, dataSize);
-                stbi_image_free(pixelData);
+                const uint32_t maxDim = (m_CreateInfo.maxTextureDimension > 0)
+                    ? m_CreateInfo.maxTextureDimension
+                    : TextureStreamer::GetConfig().maxUncompressedDimension;
+                if (maxDim > 0 && !m_CreateInfo.keepCpuData && (width > static_cast<int>(maxDim) || height > static_cast<int>(maxDim)))
+                {
+                    const int maxSrc = std::max(width, height);
+                    const float scale = static_cast<float>(maxDim) / static_cast<float>(maxSrc);
+                    const int dstW = std::max(1, static_cast<int>(std::round(static_cast<float>(width) * scale)));
+                    const int dstH = std::max(1, static_cast<int>(std::round(static_cast<float>(height) * scale)));
+                    const uint64_t dstSize = static_cast<uint64_t>(dstW) * static_cast<uint64_t>(dstH) * channels;
+                    m_Buffer.resize(dstSize);
+                    texture_utils::DownSample(pixelData, m_Buffer.data(), width, height, dstW, dstH, channels);
+                    stbi_image_free(pixelData);
+                    width = dstW;
+                    height = dstH;
+                }
+                else
+                {
+                    const uint64_t dataSize = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * channels;
+                    m_Buffer.resize(dataSize);
+                    memcpy(m_Buffer.data(), pixelData, dataSize);
+                    stbi_image_free(pixelData);
+                }
 
                 m_CreateInfo.width = static_cast<uint32_t>(width);
                 m_CreateInfo.height = static_cast<uint32_t>(height);
@@ -463,9 +583,18 @@ namespace ignite
             {
                 nri.DestroyDescriptor(m_Sampler);
             }
+            if (m_TailSRV && m_TailSRV != m_ShaderResourceView)
+            {
+                ImGui_NRI::InvalidateTextureCache(m_TailSRV);
+                nri.DestroyDescriptor(m_TailSRV);
+            }
             if (m_StagingBuffer)
             {
                 nri.DestroyBuffer(m_StagingBuffer);
+            }
+            if (m_TailHandle && m_TailHandle != m_Handle && !m_CreateInfo.isNativeObject)
+            {
+                nri.DestroyTexture(m_TailHandle);
             }
             if (m_Handle && !m_CreateInfo.isNativeObject)
             {
@@ -477,22 +606,25 @@ namespace ignite
         m_StorageViews.clear();
         m_ShaderResourceView = nullptr;
         m_ArrayShaderResourceView = nullptr;
+        m_TailSRV = nullptr;
+        m_TailHandle = nullptr;
         m_Sampler = nullptr;
         m_StagingBuffer = nullptr;
         m_Handle = nullptr;
-        m_Buffer.clear();
+        std::vector<uint8_t>().swap(m_Buffer);
+        std::vector<MipLevelData>().swap(m_PreparedMipChain);
+        std::vector<MipLevelData>().swap(m_PendingStreamMips);
     }
 
     void Texture::PrepareUploadData(uint32_t rowPitch, uint32_t depthPitch)
     {
         IGN_PROFILE_FUNCTION();
         (void)depthPitch;
-        if (!m_Buffer.data())
+        if (m_UploadDataPrepared)
         {
             return;
         }
-
-        if (m_UploadDataPrepared)
+        if (!m_Buffer.data())
         {
             return;
         }
@@ -554,7 +686,7 @@ namespace ignite
     {
         IGN_PROFILE_FUNCTION();
         (void)depthPitch;
-        if (!m_Buffer.data())
+        if (!m_UploadDataPrepared && m_Buffer.empty())
         {
             return;
         }
@@ -569,7 +701,9 @@ namespace ignite
         }
 
         const auto &nri = deviceManager->GetCoreInterface();
-        const uint32_t mipCount = std::min<uint32_t>(m_CreateInfo.mipLevels, static_cast<uint32_t>(m_PreparedMipChain.size()));
+        const uint32_t maxHandleMips = (m_CreateInfo.mipLevels > m_HandleBaseMip) ? (m_CreateInfo.mipLevels - m_HandleBaseMip) : 1u;
+        const uint32_t mipCount = std::min<uint32_t>(maxHandleMips, static_cast<uint32_t>(m_PreparedMipChain.size()));
+        const bool isBC = texture_utils::IsBlockCompressedFormat(m_CreateInfo.format);
 
         if (cmd != nullptr)
         {
@@ -595,10 +729,11 @@ namespace ignite
             for (uint32_t mip = 0; mip < mipCount; ++mip)
             {
                 const auto &mipData = m_PreparedMipChain[mip];
+                const uint32_t rowCount = isBC ? std::max(1u, (mipData.height + 3u) / 4u) : mipData.height;
                 totalSize = ((totalSize + sliceAlign - 1ULL) / sliceAlign) * sliceAlign;
                 placements[mip].offset = totalSize;
                 placements[mip].alignedRowPitch = ((mipData.rowPitch + rowAlign - 1u) / rowAlign) * rowAlign;
-                placements[mip].alignedSlicePitch = placements[mip].alignedRowPitch * mipData.height;
+                placements[mip].alignedSlicePitch = placements[mip].alignedRowPitch * rowCount;
                 totalSize += placements[mip].alignedSlicePitch;
             }
 
@@ -618,8 +753,9 @@ namespace ignite
                     {
                         const auto &mipData = m_PreparedMipChain[mip];
                         const auto &placement = placements[mip];
+                        const uint32_t rowCount = isBC ? std::max(1u, (mipData.height + 3u) / 4u) : mipData.height;
                         uint8_t *dstMipPtr = mapped + placement.offset;
-                        for (uint32_t row = 0; row < mipData.height; ++row)
+                        for (uint32_t row = 0; row < rowCount; ++row)
                         {
                             memcpy(dstMipPtr + row * placement.alignedRowPitch,
                                 mipData.data.data() + row * mipData.rowPitch,
@@ -711,7 +847,7 @@ namespace ignite
         {
             std::vector<MipLevelData>().swap(m_PreparedMipChain);
             m_UploadDataPrepared = false;
-            m_Buffer.clear();
+            std::vector<uint8_t>().swap(m_Buffer);
         }
 
         m_Ready = true;
@@ -733,10 +869,20 @@ namespace ignite
         s_RetiredStagingBuffers.push_back({ s_StagingCurrentFrame.load(std::memory_order_relaxed), buffer });
     }
 
+    void Texture::RetireTexture(nri::Texture *texture)
+    {
+        if (!texture)
+            return;
+
+        std::lock_guard<std::mutex> lock(s_RetiredStagingMutex);
+        s_RetiredTextures.push_back({ s_StagingCurrentFrame.load(std::memory_order_relaxed), texture });
+    }
+
     void Texture::ClearRetiredStagingBuffers(uint64_t currentFrame, bool forceAll)
     {
         std::vector<nri::Buffer *> toDestroy;
         std::vector<nri::Descriptor *> descriptorsToDestroy;
+        std::vector<nri::Texture *> texturesToDestroy;
         {
             std::lock_guard<std::mutex> lock(s_RetiredStagingMutex);
             if (currentFrame > 0)
@@ -763,10 +909,17 @@ namespace ignite
                         descriptorsToDestroy.push_back(entry.descriptor);
                 }
                 s_RetiredDescriptors.clear();
+
+                for (const auto &entry : s_RetiredTextures)
+                {
+                    if (entry.texture)
+                        texturesToDestroy.push_back(entry.texture);
+                }
+                s_RetiredTextures.clear();
             }
             else
             {
-                constexpr uint64_t kRetireDelayFrames = 4;
+                constexpr uint64_t kRetireDelayFrames = 6;
                 s_RetiredStagingBuffers.erase(
                     std::remove_if(s_RetiredStagingBuffers.begin(), s_RetiredStagingBuffers.end(),
                         [currentFrame, &toDestroy](const RetiredStagingBuffer &entry)
@@ -794,10 +947,24 @@ namespace ignite
                             return false;
                         }),
                     s_RetiredDescriptors.end());
+
+                s_RetiredTextures.erase(
+                    std::remove_if(s_RetiredTextures.begin(), s_RetiredTextures.end(),
+                        [currentFrame, &texturesToDestroy](const RetiredTexture &entry)
+                        {
+                            if (currentFrame >= entry.retiredFrame + kRetireDelayFrames)
+                            {
+                                if (entry.texture)
+                                    texturesToDestroy.push_back(entry.texture);
+                                return true;
+                            }
+                            return false;
+                        }),
+                    s_RetiredTextures.end());
             }
         }
 
-        if (toDestroy.empty() && descriptorsToDestroy.empty())
+        if (toDestroy.empty() && descriptorsToDestroy.empty() && texturesToDestroy.empty())
             return;
 
         auto *dm = DeviceManager::GetInstance();
@@ -813,6 +980,10 @@ namespace ignite
         {
             ImGui_NRI::InvalidateTextureCache(desc);
             nri.DestroyDescriptor(desc);
+        }
+        for (nri::Texture *tex : texturesToDestroy)
+        {
+            nri.DestroyTexture(tex);
         }
     }
 
@@ -873,14 +1044,19 @@ namespace ignite
             }
         }
 
+        const uint32_t allocW = std::max(1u, m_CreateInfo.width >> m_HandleBaseMip);
+        const uint32_t allocH = std::max(1u, m_CreateInfo.height >> m_HandleBaseMip);
+        const uint32_t allocD = std::max(1u, m_CreateInfo.depth >> m_HandleBaseMip);
+        const uint32_t allocMips = std::max(1u, (m_CreateInfo.mipLevels > m_HandleBaseMip) ? (m_CreateInfo.mipLevels - m_HandleBaseMip) : 1u);
+
         nri::TextureDesc textureDesc = {};
         textureDesc.type = m_CreateInfo.dimension;
         textureDesc.usage = usage;
         textureDesc.format = m_CreateInfo.format;
-        textureDesc.width = static_cast<nri::Dim_t>(m_CreateInfo.width);
-        textureDesc.height = static_cast<nri::Dim_t>(m_CreateInfo.height);
-        textureDesc.depth = static_cast<nri::Dim_t>(m_CreateInfo.depth);
-        textureDesc.mipNum = static_cast<nri::Dim_t>(m_CreateInfo.mipLevels);
+        textureDesc.width = static_cast<nri::Dim_t>(allocW);
+        textureDesc.height = static_cast<nri::Dim_t>(allocH);
+        textureDesc.depth = static_cast<nri::Dim_t>(allocD);
+        textureDesc.mipNum = static_cast<nri::Dim_t>(allocMips);
         textureDesc.layerNum = static_cast<nri::Dim_t>(m_CreateInfo.arraySize);
         textureDesc.sampleNum = static_cast<nri::Sample_t>(m_CreateInfo.sampleCount);
 
@@ -987,6 +1163,12 @@ namespace ignite
             if (m_CreateInfo.bindless && (!m_CreateInfo.isRenderTarget || m_CreateInfo.forceBindless) && !m_CreateInfo.isNativeObject && m_ShaderResourceView)
             {
                 m_BindlessIndex = BindlessSystem::RegisterTexture(m_ShaderResourceView);
+            }
+
+            if (m_HasDDSBacking && m_HandleBaseMip == m_TailMipOffset && !m_TailHandle && m_ShaderResourceView)
+            {
+                m_TailHandle = m_Handle;
+                m_TailSRV = m_ShaderResourceView;
             }
         }
 
@@ -1439,11 +1621,20 @@ namespace ignite
     {
         struct AsyncUploadSlot
         {
+            struct QueuedPromotion
+            {
+                Ref<Texture> texture;
+                nri::Texture *newHandle = nullptr;
+                nri::Descriptor *newSRV = nullptr;
+                uint32_t targetMip = 0;
+            };
+
             nri::CommandAllocator *allocator = nullptr;
             nri::CommandBuffer *commandBuffer = nullptr;
             uint64_t fenceValue = 0;
             std::vector<nri::Buffer *> stagingBuffers;
             std::vector<Ref<Texture>> retainedTextures;
+            std::vector<QueuedPromotion> pendingPromotions;
         };
 
         struct AsyncUploadState
@@ -1459,6 +1650,26 @@ namespace ignite
 
         AsyncUploadState s_AsyncUploadState;
 
+        void FinalizeCompletedSlotPromotions(const nri::CoreInterface &nri, AsyncUploadSlot &slot, bool &outAppliedAny)
+        {
+            for (auto &qp : slot.pendingPromotions)
+            {
+                if (qp.texture)
+                {
+                    qp.texture->ApplyCompletedStreamedPromotion(qp.newHandle, qp.newSRV, qp.targetMip);
+                    outAppliedAny = true;
+                }
+                else
+                {
+                    if (qp.newSRV)
+                        nri.DestroyDescriptor(qp.newSRV);
+                    if (qp.newHandle)
+                        nri.DestroyTexture(qp.newHandle);
+                }
+            }
+            slot.pendingPromotions.clear();
+        }
+
         void ReclaimCompletedUploadSlots(const nri::CoreInterface &nri)
         {
             if (!s_AsyncUploadState.fence)
@@ -1469,6 +1680,7 @@ namespace ignite
 
             const uint64_t completed = nri.GetFenceValue(*s_AsyncUploadState.fence);
             bool anyInFlight = false;
+            bool appliedAnyPromotion = false;
             for (auto &slot : s_AsyncUploadState.slots)
             {
                 if (slot.fenceValue == 0)
@@ -1482,6 +1694,7 @@ namespace ignite
                             nri.DestroyBuffer(buf);
                     }
                     slot.stagingBuffers.clear();
+                    FinalizeCompletedSlotPromotions(nri, slot, appliedAnyPromotion);
                     slot.retainedTextures.clear();
                     slot.fenceValue = 0;
                 }
@@ -1491,6 +1704,10 @@ namespace ignite
                 }
             }
             s_AsyncUploadState.hasInFlightUploads.store(anyInFlight, std::memory_order_release);
+            if (appliedAnyPromotion && BindlessSystem::HasPendingWrites())
+            {
+                BindlessSystem::FlushPendingWrites();
+            }
         }
 
         void TeardownAsyncUploadState()
@@ -1523,6 +1740,16 @@ namespace ignite
                             nri.DestroyBuffer(buf);
                     }
                     slot.stagingBuffers.clear();
+                    for (auto &qp : slot.pendingPromotions)
+                    {
+                        if (qp.newSRV)
+                            nri.DestroyDescriptor(qp.newSRV);
+                        if (qp.newHandle)
+                            nri.DestroyTexture(qp.newHandle);
+                        if (qp.texture)
+                            qp.texture->CancelUploadingState();
+                    }
+                    slot.pendingPromotions.clear();
                     slot.retainedTextures.clear();
                     slot.fenceValue = 0;
 
@@ -1549,6 +1776,12 @@ namespace ignite
                 for (auto &slot : s_AsyncUploadState.slots)
                 {
                     slot.stagingBuffers.clear();
+                    for (auto &qp : slot.pendingPromotions)
+                    {
+                        if (qp.texture)
+                            qp.texture->CancelUploadingState();
+                    }
+                    slot.pendingPromotions.clear();
                     slot.retainedTextures.clear();
                     slot.fenceValue = 0;
                     slot.commandBuffer = nullptr;
@@ -1757,8 +1990,14 @@ namespace ignite
                     nri.DestroyBuffer(buf);
             }
             slot.stagingBuffers.clear();
+            bool appliedAny = false;
+            FinalizeCompletedSlotPromotions(nri, slot, appliedAny);
             slot.retainedTextures.clear();
             slot.fenceValue = 0;
+            if (appliedAny && BindlessSystem::HasPendingWrites())
+            {
+                BindlessSystem::FlushPendingWrites();
+            }
 
             nri.ResetCommandAllocator(*slot.allocator);
             nri.BeginCommandBuffer(*slot.commandBuffer, nullptr);
@@ -1853,6 +2092,122 @@ namespace ignite
         if (BindlessSystem::HasPendingWrites())
         {
             BindlessSystem::FlushPendingWrites();
+        }
+    }
+
+    void Texture::PollCompletedAsyncUploads()
+    {
+        auto *dm = DeviceManager::GetInstance();
+        if (dm && dm->GetDevice() && s_AsyncUploadState.device == dm->GetDevice() && s_AsyncUploadState.fence)
+        {
+            ReclaimCompletedUploadSlots(dm->GetCoreInterface());
+        }
+    }
+
+    void Texture::ProcessStreamedPromotions(const std::vector<Ref<Texture>> &textures)
+    {
+        if (textures.empty())
+            return;
+
+        auto *dm = DeviceManager::GetInstance();
+        if (!dm || !dm->GetDevice())
+            return;
+
+        if (EnsureAsyncUploadState(dm))
+        {
+            const auto &nri = dm->GetCoreInterface();
+            ReclaimCompletedUploadSlots(nri);
+
+            auto &slot = s_AsyncUploadState.slots[s_AsyncUploadState.currentSlot];
+            s_AsyncUploadState.currentSlot = (s_AsyncUploadState.currentSlot + 1) % AsyncUploadState::kUploadSlots;
+
+            if (slot.fenceValue > 0 && nri.GetFenceValue(*s_AsyncUploadState.fence) < slot.fenceValue)
+            {
+                IGN_PROFILE_SCOPE("Texture::ProcessStreamedPromotions::WaitSlot");
+                nri.Wait(*s_AsyncUploadState.fence, slot.fenceValue);
+            }
+
+            for (nri::Buffer *buf : slot.stagingBuffers)
+            {
+                if (buf)
+                    nri.DestroyBuffer(buf);
+            }
+            slot.stagingBuffers.clear();
+            bool appliedAny = false;
+            FinalizeCompletedSlotPromotions(nri, slot, appliedAny);
+            slot.retainedTextures.clear();
+            slot.fenceValue = 0;
+            if (appliedAny && BindlessSystem::HasPendingWrites())
+            {
+                BindlessSystem::FlushPendingWrites();
+            }
+
+            nri.ResetCommandAllocator(*slot.allocator);
+            nri.BeginCommandBuffer(*slot.commandBuffer, nullptr);
+
+            uint32_t committedCount = 0;
+            for (const Ref<Texture> &tex : textures)
+            {
+                if (!tex)
+                    continue;
+                PendingStreamedPromotion deferred{};
+                if (tex->CommitPendingStreamedMips(slot.commandBuffer, &slot.stagingBuffers, &deferred))
+                {
+                    slot.retainedTextures.push_back(tex);
+                    slot.pendingPromotions.push_back({ tex, deferred.newHandle, deferred.newSRV, deferred.targetMip });
+                    ++committedCount;
+                }
+            }
+
+            nri.EndCommandBuffer(*slot.commandBuffer);
+
+            if (committedCount > 0)
+            {
+                const uint64_t signalValue = s_AsyncUploadState.nextFenceValue++;
+                nri::FenceSubmitDesc signalFence = {};
+                signalFence.fence = s_AsyncUploadState.fence;
+                signalFence.value = signalValue;
+                signalFence.stages = nri::StageBits::ALL;
+
+                nri::QueueSubmitDesc submitDesc = {};
+                submitDesc.commandBuffers = &slot.commandBuffer;
+                submitDesc.commandBufferNum = 1;
+                submitDesc.signalFences = &signalFence;
+                submitDesc.signalFenceNum = 1;
+
+                nri::Result submitRes = nri::Result::FAILURE;
+                {
+                    std::lock_guard<std::mutex> queueLock(GPUUploadSync::GetQueueMutex());
+                    submitRes = nri.QueueSubmit(*dm->GetGraphicsQueue(), submitDesc);
+                }
+
+                if (submitRes == nri::Result::SUCCESS)
+                {
+                    slot.fenceValue = signalValue;
+                    s_AsyncUploadState.hasInFlightUploads.store(true, std::memory_order_release);
+                }
+                else
+                {
+                    LOG_ERROR("[Texture] Streamed mip promotion QueueSubmit failed with NRI result {}", static_cast<uint32_t>(submitRes));
+                    for (nri::Buffer *buf : slot.stagingBuffers)
+                    {
+                        if (buf)
+                            nri.DestroyBuffer(buf);
+                    }
+                    slot.stagingBuffers.clear();
+                    for (auto &qp : slot.pendingPromotions)
+                    {
+                        if (qp.newSRV)
+                            nri.DestroyDescriptor(qp.newSRV);
+                        if (qp.newHandle)
+                            nri.DestroyTexture(qp.newHandle);
+                        if (qp.texture)
+                            qp.texture->CancelUploadingState();
+                    }
+                    slot.pendingPromotions.clear();
+                    slot.retainedTextures.clear();
+                }
+            }
         }
     }
 
@@ -2463,7 +2818,8 @@ namespace ignite
     {
         const uint32_t totalMips = std::max(1u, m_CreateInfo.mipLevels);
         const uint32_t startMip = std::min(residentMipOffset, totalMips - 1u);
-        const uint32_t bpp = static_cast<uint32_t>(texture_utils::GetBytesPerPixel(m_CreateInfo.format));
+        const uint32_t blockSizeBytes = texture_utils::GetBlockSizeBytes(m_CreateInfo.format);
+        const uint32_t bpp = (blockSizeBytes == 0) ? static_cast<uint32_t>(texture_utils::GetBytesPerPixel(m_CreateInfo.format)) : 0u;
         const uint32_t layers = std::max(1u, m_CreateInfo.arraySize);
 
         uint64_t bytes = 0;
@@ -2472,7 +2828,16 @@ namespace ignite
             const uint32_t mw = std::max(1u, m_CreateInfo.width >> mip);
             const uint32_t mh = std::max(1u, m_CreateInfo.height >> mip);
             const uint32_t md = std::max(1u, m_CreateInfo.depth >> mip);
-            bytes += static_cast<uint64_t>(mw) * static_cast<uint64_t>(mh) * static_cast<uint64_t>(md) * bpp * layers;
+            if (blockSizeBytes > 0)
+            {
+                const uint64_t bx = std::max(1u, (mw + 3u) / 4u);
+                const uint64_t by = std::max(1u, (mh + 3u) / 4u);
+                bytes += bx * by * static_cast<uint64_t>(md) * blockSizeBytes * layers;
+            }
+            else
+            {
+                bytes += static_cast<uint64_t>(mw) * static_cast<uint64_t>(mh) * static_cast<uint64_t>(md) * bpp * layers;
+            }
         }
         return bytes;
     }
@@ -2496,6 +2861,330 @@ namespace ignite
         m_EstimatedGPUBytes = CalculateEstimatedGPUBytes(m_ResidentMipOffset);
     }
 
+    bool Texture::BeginAsyncMipPromotion(const Ref<Texture> &self, uint32_t targetMip)
+    {
+        if (!m_HasDDSBacking || m_Filepath.empty() || !self)
+            return false;
+
+        const uint32_t totalMips = std::max(1u, m_CreateInfo.mipLevels);
+        const uint32_t clamped = std::min(targetMip, std::min(m_TailMipOffset, totalMips - 1u));
+        if (clamped >= m_ResidentMipOffset)
+            return false;
+
+        TextureStreamingState expected = TextureStreamingState::Idle;
+        if (!m_StreamingState.compare_exchange_strong(expected, TextureStreamingState::LoadingFromDisk, std::memory_order_acq_rel))
+            return false;
+
+        m_InFlightTargetMip.store(clamped, std::memory_order_release);
+
+        WeakRef<Texture> weakSelf = self;
+        const std::filesystem::path filepath = m_Filepath;
+        const DDSHeaderInfo ddsInfo = m_DDSInfo;
+        const uint32_t mipCount = totalMips - clamped;
+        const bool flipVertical = m_CreateInfo.flip;
+        const nri::Format format = m_CreateInfo.format;
+
+        WorkerManager::Get().GetIOPool().Enqueue(std::function<void()>([weakSelf, filepath, ddsInfo, clamped, mipCount, flipVertical, format]()
+        {
+            Ref<Texture> tex = weakSelf.lock();
+            if (!tex)
+                return;
+
+            std::vector<MipLevelData> loadedMips;
+            if (DDSLoader::ReadMipRange(filepath, ddsInfo, clamped, mipCount, loadedMips) && !loadedMips.empty())
+            {
+                if (flipVertical)
+                {
+                    DDSLoader::FlipMipsVertical(loadedMips, format);
+                }
+                {
+                    std::lock_guard<std::mutex> lock(tex->m_StreamingMipMutex);
+                    tex->m_PendingStreamTargetMip = clamped;
+                    tex->m_PendingStreamMips = std::move(loadedMips);
+                }
+                tex->m_StreamingState.store(TextureStreamingState::ReadyToUpload, std::memory_order_release);
+            }
+            else
+            {
+                tex->m_StreamingState.store(TextureStreamingState::Idle, std::memory_order_release);
+            }
+        }));
+
+        return true;
+    }
+
+    bool Texture::CommitPendingStreamedMips(nri::CommandBuffer *cmd, std::vector<nri::Buffer *> *outStagingBuffers, PendingStreamedPromotion *outDeferredPromotion)
+    {
+        if (m_StreamingState.load(std::memory_order_acquire) != TextureStreamingState::ReadyToUpload)
+            return false;
+
+        std::vector<MipLevelData> mips;
+        uint32_t targetMip = m_TailMipOffset;
+        {
+            std::lock_guard<std::mutex> lock(m_StreamingMipMutex);
+            mips.swap(m_PendingStreamMips);
+            targetMip = m_PendingStreamTargetMip;
+        }
+
+        auto *dm = DeviceManager::GetInstance();
+        nri::Device *device = dm ? dm->GetDevice() : nullptr;
+        if (!cmd || !device || mips.empty() || !m_HasDDSBacking)
+        {
+            std::vector<MipLevelData>().swap(mips);
+            m_StreamingState.store(TextureStreamingState::Idle, std::memory_order_release);
+            return false;
+        }
+
+        const auto &nri = dm->GetCoreInterface();
+        const uint32_t totalMips = std::max(1u, m_CreateInfo.mipLevels);
+        const uint32_t clamped = std::min(targetMip, totalMips - 1u);
+        const uint32_t allocW = std::max(1u, m_CreateInfo.width >> clamped);
+        const uint32_t allocH = std::max(1u, m_CreateInfo.height >> clamped);
+        const uint32_t allocMips = std::min<uint32_t>(totalMips - clamped, static_cast<uint32_t>(mips.size()));
+
+        nri::TextureDesc texDesc = {};
+        texDesc.type = m_CreateInfo.dimension;
+        texDesc.usage = nri::TextureUsageBits::SHADER_RESOURCE;
+        texDesc.format = m_CreateInfo.format;
+        texDesc.width = static_cast<nri::Dim_t>(allocW);
+        texDesc.height = static_cast<nri::Dim_t>(allocH);
+        texDesc.depth = 1;
+        texDesc.mipNum = static_cast<nri::Dim_t>(allocMips);
+        texDesc.layerNum = 1;
+        texDesc.sampleNum = 1;
+
+        nri::Texture *newHandle = nullptr;
+        if (nri.CreateCommittedTexture(*device, nri::MemoryLocation::DEVICE, 1.0f, texDesc, newHandle) != nri::Result::SUCCESS || !newHandle)
+        {
+            std::vector<MipLevelData>().swap(mips);
+            m_StreamingState.store(TextureStreamingState::Idle, std::memory_order_release);
+            return false;
+        }
+        nri.SetDebugName((nri::Object *)newHandle, m_DebugName.c_str());
+
+        const bool isBC = texture_utils::IsBlockCompressedFormat(m_CreateInfo.format);
+        const auto &devDesc = nri.GetDeviceDesc(*device);
+        const uint32_t rowAlign = std::max<uint32_t>(devDesc.memoryAlignment.uploadBufferTextureRow, 256u);
+        const uint32_t sliceAlign = std::max<uint32_t>(devDesc.memoryAlignment.uploadBufferTextureSlice, 512u);
+
+        struct MipPlacement
+        {
+            uint64_t offset = 0;
+            uint32_t alignedRowPitch = 0;
+            uint32_t alignedSlicePitch = 0;
+            uint32_t rowCount = 0;
+        };
+        std::vector<MipPlacement> placements(allocMips);
+        uint64_t totalSize = 0;
+        for (uint32_t mip = 0; mip < allocMips; ++mip)
+        {
+            const auto &mipData = mips[mip];
+            const uint32_t rowCount = isBC ? std::max(1u, (mipData.height + 3u) / 4u) : mipData.height;
+            totalSize = ((totalSize + sliceAlign - 1ULL) / sliceAlign) * sliceAlign;
+            placements[mip].offset = totalSize;
+            placements[mip].alignedRowPitch = ((mipData.rowPitch + rowAlign - 1u) / rowAlign) * rowAlign;
+            placements[mip].alignedSlicePitch = placements[mip].alignedRowPitch * rowCount;
+            placements[mip].rowCount = rowCount;
+            totalSize += placements[mip].alignedSlicePitch;
+        }
+
+        nri::BufferDesc stagingDesc = {};
+        stagingDesc.size = totalSize;
+        stagingDesc.usage = nri::BufferUsageBits::NONE;
+        nri::Buffer *staging = nullptr;
+        if (nri.CreateCommittedBuffer(*device, nri::MemoryLocation::HOST_UPLOAD, 1.0f, stagingDesc, staging) != nri::Result::SUCCESS || !staging)
+        {
+            nri.DestroyTexture(newHandle);
+            std::vector<MipLevelData>().swap(mips);
+            m_StreamingState.store(TextureStreamingState::Idle, std::memory_order_release);
+            return false;
+        }
+
+        if (uint8_t *mapped = static_cast<uint8_t *>(nri.MapBuffer(*staging, 0, totalSize)))
+        {
+            for (uint32_t mip = 0; mip < allocMips; ++mip)
+            {
+                const auto &mipData = mips[mip];
+                const auto &p = placements[mip];
+                uint8_t *dstMipPtr = mapped + p.offset;
+                for (uint32_t row = 0; row < p.rowCount; ++row)
+                {
+                    memcpy(dstMipPtr + row * p.alignedRowPitch,
+                        mipData.data.data() + row * mipData.rowPitch,
+                        mipData.rowPitch);
+                }
+            }
+            nri.UnmapBuffer(*staging);
+        }
+
+        nri::TextureBarrierDesc preBarrier = {};
+        preBarrier.texture = newHandle;
+        preBarrier.before = { nri::AccessBits::NONE, nri::Layout::UNDEFINED, nri::StageBits::NONE };
+        preBarrier.after = { nri::AccessBits::COPY_DESTINATION, nri::Layout::COPY_DESTINATION, nri::StageBits::COPY };
+        preBarrier.mipOffset = 0;
+        preBarrier.mipNum = nri::REMAINING;
+        preBarrier.layerOffset = 0;
+        preBarrier.layerNum = nri::REMAINING;
+        preBarrier.planes = nri::PlaneBits::ALL;
+
+        nri::BarrierDesc barrierDesc = {};
+        barrierDesc.textures = &preBarrier;
+        barrierDesc.textureNum = 1;
+        nri.CmdBarrier(*cmd, barrierDesc);
+
+        for (uint32_t mip = 0; mip < allocMips; ++mip)
+        {
+            const auto &mipData = mips[mip];
+            const auto &p = placements[mip];
+
+            nri::TextureRegionDesc dstRegion = {};
+            dstRegion.width = static_cast<nri::Dim_t>(mipData.width);
+            dstRegion.height = static_cast<nri::Dim_t>(mipData.height);
+            dstRegion.depth = 1;
+            dstRegion.mipOffset = static_cast<nri::Dim_t>(mip);
+            dstRegion.layerOffset = 0;
+            dstRegion.planes = nri::PlaneBits::ALL;
+
+            nri::TextureDataLayoutDesc srcLayout = {};
+            srcLayout.offset = p.offset;
+            srcLayout.rowPitch = p.alignedRowPitch;
+            srcLayout.slicePitch = p.alignedSlicePitch;
+
+            nri.CmdUploadBufferToTexture(*cmd, *newHandle, dstRegion, *staging, srcLayout);
+        }
+
+        nri::TextureBarrierDesc postBarrier = preBarrier;
+        postBarrier.before = preBarrier.after;
+        postBarrier.after = { nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE, nri::StageBits::ALL };
+        barrierDesc.textures = &postBarrier;
+        nri.CmdBarrier(*cmd, barrierDesc);
+
+        nri::TextureViewDesc srvDesc = {};
+        srvDesc.texture = newHandle;
+        srvDesc.type = nri::TextureView::TEXTURE;
+        srvDesc.layerOffset = 0;
+        srvDesc.layerNum = nri::REMAINING;
+        srvDesc.format = m_CreateInfo.format;
+        srvDesc.mipOffset = 0;
+        srvDesc.mipNum = nri::REMAINING;
+        srvDesc.planes = nri::PlaneBits::ALL;
+
+        nri::Descriptor *newSRV = nullptr;
+        if (nri.CreateTextureView(srvDesc, newSRV) != nri::Result::SUCCESS || !newSRV)
+        {
+            nri.DestroyTexture(newHandle);
+            if (outStagingBuffers) outStagingBuffers->push_back(staging);
+            else RetireStagingBuffer(staging);
+            std::vector<MipLevelData>().swap(mips);
+            m_StreamingState.store(TextureStreamingState::Idle, std::memory_order_release);
+            return false;
+        }
+
+        if (outStagingBuffers)
+            outStagingBuffers->push_back(staging);
+        else
+            RetireStagingBuffer(staging);
+
+        std::vector<MipLevelData>().swap(mips);
+
+        if (outDeferredPromotion)
+        {
+            outDeferredPromotion->newHandle = newHandle;
+            outDeferredPromotion->newSRV = newSRV;
+            outDeferredPromotion->targetMip = clamped;
+            m_InFlightTargetMip.store(clamped, std::memory_order_release);
+            m_StreamingState.store(TextureStreamingState::Uploading, std::memory_order_release);
+            return true;
+        }
+
+        ApplyCompletedStreamedPromotion(newHandle, newSRV, clamped);
+        return true;
+    }
+
+    void Texture::ApplyCompletedStreamedPromotion(nri::Texture *newHandle, nri::Descriptor *newSRV, uint32_t targetMip)
+    {
+        if (!newHandle || !newSRV)
+        {
+            m_StreamingState.store(TextureStreamingState::Idle, std::memory_order_release);
+            return;
+        }
+
+        nri::Texture *oldHandle = m_Handle;
+        nri::Descriptor *oldSRV = m_ShaderResourceView;
+
+        m_Handle = newHandle;
+        m_ShaderResourceView = newSRV;
+        m_HandleBaseMip = targetMip;
+        m_ResidentMipOffset = targetMip;
+        m_EstimatedGPUBytes = CalculateEstimatedGPUBytes(targetMip);
+        SetCurrentState(nri::Layout::SHADER_RESOURCE, nri::AccessBits::SHADER_RESOURCE, nri::StageBits::ALL);
+
+        if (m_BindlessIndex != 0xFFFFFFFF)
+        {
+            BindlessSystem::UpdateTexture(m_BindlessIndex, newSRV);
+        }
+        else if (m_CreateInfo.bindless && !m_CreateInfo.isNativeObject)
+        {
+            m_BindlessIndex = BindlessSystem::RegisterTexture(newSRV);
+        }
+
+        if (oldHandle && oldHandle != m_TailHandle && !m_CreateInfo.isNativeObject)
+            RetireTexture(oldHandle);
+        if (oldSRV && oldSRV != m_TailSRV)
+            RetireDescriptor(oldSRV);
+
+        m_StreamingState.store(TextureStreamingState::Idle, std::memory_order_release);
+    }
+
+    void Texture::CancelUploadingState()
+    {
+        if (m_StreamingState.load(std::memory_order_acquire) == TextureStreamingState::Uploading)
+        {
+            m_StreamingState.store(TextureStreamingState::Idle, std::memory_order_release);
+        }
+    }
+
+    bool Texture::DemoteToTail()
+    {
+        if (!m_HasDDSBacking || !m_TailHandle || !m_TailSRV)
+            return false;
+
+        if (m_StreamingState.load(std::memory_order_acquire) == TextureStreamingState::Uploading)
+            return false;
+
+        if (m_Handle == m_TailHandle && m_ResidentMipOffset == m_TailMipOffset)
+            return false;
+
+        if (m_StreamingState.load(std::memory_order_acquire) == TextureStreamingState::ReadyToUpload)
+        {
+            std::lock_guard<std::mutex> lock(m_StreamingMipMutex);
+            std::vector<MipLevelData>().swap(m_PendingStreamMips);
+            m_StreamingState.store(TextureStreamingState::Idle, std::memory_order_release);
+        }
+
+        nri::Texture *oldHandle = m_Handle;
+        nri::Descriptor *oldSRV = m_ShaderResourceView;
+
+        m_Handle = m_TailHandle;
+        m_ShaderResourceView = m_TailSRV;
+        m_HandleBaseMip = m_TailMipOffset;
+        m_ResidentMipOffset = m_TailMipOffset;
+        m_EstimatedGPUBytes = CalculateEstimatedGPUBytes(m_TailMipOffset);
+        SetCurrentState(nri::Layout::SHADER_RESOURCE, nri::AccessBits::SHADER_RESOURCE, nri::StageBits::ALL);
+
+        if (m_BindlessIndex != 0xFFFFFFFF)
+        {
+            BindlessSystem::UpdateTexture(m_BindlessIndex, m_TailSRV);
+        }
+
+        if (oldHandle && oldHandle != m_TailHandle && !m_CreateInfo.isNativeObject)
+            RetireTexture(oldHandle);
+        if (oldSRV && oldSRV != m_TailSRV)
+            RetireDescriptor(oldSRV);
+
+        return true;
+    }
+
     bool Texture::SetResidentMipOffset(uint32_t newMipOffset)
     {
         if (m_TailMipOffset == 0 && !m_StreamingEnabled)
@@ -2504,6 +3193,13 @@ namespace ignite
         const uint32_t totalMips = std::max(1u, m_CreateInfo.mipLevels);
         const uint32_t clamped = std::min(newMipOffset, std::min(m_TailMipOffset, totalMips - 1u));
         const uint64_t newBytes = CalculateEstimatedGPUBytes(clamped);
+
+        if (m_HasDDSBacking && m_TailHandle && m_TailSRV)
+        {
+            if (clamped >= m_TailMipOffset)
+                return DemoteToTail();
+            return false;
+        }
 
         if (clamped == m_ResidentMipOffset && m_EstimatedGPUBytes == newBytes)
             return false;
@@ -2520,6 +3216,10 @@ namespace ignite
             const auto &desc = nri.GetTextureDesc(*m_Handle);
             if ((desc.usage & nri::TextureUsageBits::SHADER_RESOURCE) != 0)
             {
+                const uint32_t viewMipOffset = (m_ResidentMipOffset >= m_HandleBaseMip) ? (m_ResidentMipOffset - m_HandleBaseMip) : 0u;
+                const uint32_t maxHandleMips = (totalMips > m_HandleBaseMip) ? (totalMips - m_HandleBaseMip) : 1u;
+                const uint32_t viewMipNum = (maxHandleMips > viewMipOffset) ? (maxHandleMips - viewMipOffset) : 1u;
+
                 nri::TextureViewDesc srvDesc = {};
                 srvDesc.texture = m_Handle;
                 srvDesc.type = m_CreateInfo.isCubeMap
@@ -2528,8 +3228,8 @@ namespace ignite
                 srvDesc.layerOffset = 0;
                 srvDesc.layerNum = nri::REMAINING;
                 srvDesc.format = m_CreateInfo.format;
-                srvDesc.mipOffset = static_cast<nri::Dim_t>(m_ResidentMipOffset);
-                srvDesc.mipNum = static_cast<nri::Dim_t>(totalMips - m_ResidentMipOffset);
+                srvDesc.mipOffset = static_cast<nri::Dim_t>(viewMipOffset);
+                srvDesc.mipNum = static_cast<nri::Dim_t>(viewMipNum);
                 srvDesc.planes = nri::PlaneBits::ALL;
 
                 nri::Descriptor *newSRV = nullptr;

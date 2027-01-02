@@ -769,8 +769,12 @@ namespace ignite
                     const AABB *subAABBPtr = (flatSubIdx < m_FramePacket.staticSubmeshAABBs.size())
                         ? &m_FramePacket.staticSubmeshAABBs[flatSubIdx]
                         : nullptr;
+                    const AABB &bounds = subAABBPtr ? *subAABBPtr : m_FramePacket.staticMeshAABBs[cIdx];
                     const glm::vec3 subCenter = subAABBPtr ? subAABBPtr->GetCenter() : glm::vec3(item.worldMatrix[3]);
                     const float camDist = glm::length(subCenter - camera->position);
+                    const float boundRadius = std::max(0.1f, glm::length(bounds.max - bounds.min) * 0.5f);
+                    const float projScaleY = std::max(0.1f, std::abs(m_FramePacket.projection[1][1]));
+                    const float screenCoverage = glm::clamp((boundRadius * projScaleY) / std::max(camDist, 0.1f), 0.01f, 1.0f);
                     const AssetHandle texHandles[4] = {
                         matPtr->baseColorTextureHandle,
                         matPtr->normalTextureHandle,
@@ -782,7 +786,7 @@ namespace ignite
                         if (th != AssetHandle(0))
                         {
                             if (Ref<Texture> tex = ResolveAsset<Texture>(th))
-                                TextureStreamer::RequestTexture(tex, camDist);
+                                TextureStreamer::RequestTexture(tex, camDist, screenCoverage);
                         }
                     }
                 }

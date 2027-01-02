@@ -1043,13 +1043,6 @@ namespace ignite
             m_DynamicLocalShadowDirtySlices.fill(0);
         }
 
-        auto aabbIntersects = [](const AABB &a, const AABB &b) -> bool
-        {
-            return a.min.x <= b.max.x && a.max.x >= b.min.x
-                && a.min.y <= b.max.y && a.max.y >= b.min.y
-                && a.min.z <= b.max.z && a.max.z >= b.min.z;
-        };
-
         auto hasMovableInLightBounds = [&](const LocalShadowLightItem &light) -> bool
         {
             const float range = std::max(light.range, 0.5f);
@@ -1058,13 +1051,13 @@ namespace ignite
             for (size_t i = 0; i < m_FramePacket.staticMeshes.size(); ++i)
             {
                 const auto &item = m_FramePacket.staticMeshes[i];
-                if (item.castShadow && !item.isStatic && aabbIntersects(m_FramePacket.staticMeshAABBs[i], lightAABB))
+                if (item.castShadow && !item.isStatic && AABB::Intersects(m_FramePacket.staticMeshAABBs[i], lightAABB))
                     return true;
             }
             for (size_t i = 0; i < m_FramePacket.skeletalMeshes.size(); ++i)
             {
                 const auto &item = m_FramePacket.skeletalMeshes[i];
-                if (item.castShadow && !item.isStatic && aabbIntersects(m_FramePacket.skeletalMeshAABBs[i], lightAABB))
+                if (item.castShadow && !item.isStatic && AABB::Intersects(m_FramePacket.skeletalMeshAABBs[i], lightAABB))
                     return true;
             }
             for (const auto &item : m_FramePacket.terrains)

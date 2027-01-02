@@ -1,14 +1,15 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+#include <cmath>
+#include <cstring>
+#include <mutex>
+#include <string>
+
 #include "ignite/imgui/ui/ui.hpp"
 
 #include <gtest/gtest.h>
 #include <imgui.h>
 #include <imgui_internal.h>
-
-#include <cmath>
-#include <cstring>
-#include <string>
 
 namespace ignite::tests
 {

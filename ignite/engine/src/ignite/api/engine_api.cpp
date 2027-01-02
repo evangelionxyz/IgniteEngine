@@ -4981,6 +4981,21 @@ namespace
             }
             break;
         }
+        case ignite::AssetType::Texture:
+        {
+            if (auto tex = asset->As<ignite::Texture>())
+            {
+                const ignite::TextureCreateInfo ci = tex->GetCreateInfo();
+                out["flip"] = ci.flip;
+                out["linearFilter"] = ci.samplerLinearFiltering;
+                out["keepCpuData"] = ci.keepCpuData;
+                out["keepInitialState"] = ci.keepInitialState;
+                out["addressU"] = static_cast<int>(ci.samplerAddressU);
+                out["addressV"] = static_cast<int>(ci.samplerAddressV);
+                out["addressW"] = static_cast<int>(ci.samplerAddressW);
+            }
+            break;
+        }
         default:
             break;
         }
@@ -4995,6 +5010,7 @@ namespace
         case ignite::AssetType::Material2D: return "Material2D";
         case ignite::AssetType::StaticMesh: return "StaticMesh";
         case ignite::AssetType::SkeletalMesh: return "SkeletalMesh";
+        case ignite::AssetType::Texture: return "Texture";
         default: return "Unsupported";
         }
     }
@@ -5276,6 +5292,23 @@ IGN_API int Ignite_Asset_BatchPatchAndSave(const uint64_t *handles, int count, c
             }
             break;
         }
+        case ignite::AssetType::Texture:
+        {
+            if (auto tex = asset->As<ignite::Texture>())
+            {
+                ignite::TextureCreateInfo ci = tex->GetCreateInfo();
+                if (j.contains("flip")) { ci.flip = j["flip"].get<bool>(); mutated = true; }
+                if (j.contains("linearFilter")) { ci.samplerLinearFiltering = j["linearFilter"].get<bool>(); mutated = true; }
+                if (j.contains("keepCpuData")) { ci.keepCpuData = j["keepCpuData"].get<bool>(); mutated = true; }
+                if (j.contains("keepInitialState")) { ci.keepInitialState = j["keepInitialState"].get<bool>(); mutated = true; }
+                if (j.contains("addressU")) { ci.samplerAddressU = static_cast<nri::AddressMode>(j["addressU"].get<int>()); mutated = true; }
+                if (j.contains("addressV")) { ci.samplerAddressV = static_cast<nri::AddressMode>(j["addressV"].get<int>()); mutated = true; }
+                if (j.contains("addressW")) { ci.samplerAddressW = static_cast<nri::AddressMode>(j["addressW"].get<int>()); mutated = true; }
+                if (mutated)
+                    tex->SetCreateInfo(ci);
+            }
+            break;
+        }
         default:
             break;
         }
@@ -5286,7 +5319,28 @@ IGN_API int Ignite_Asset_BatchPatchAndSave(const uint64_t *handles, int count, c
 
         const std::filesystem::path fullPath = project->GetProjectFilepath(meta.filepath);
         bool saved = false;
-        if (saveToDisk)
+        if (meta.type == ignite::AssetType::Texture)
+        {
+            if (saveToDisk)
+            {
+                const std::filesystem::path metaPath = ignite::Texture::GetMetaPath(project.get(), meta);
+                am->SuppressWatchPath(metaPath, 1500);
+                if (auto tex = asset->As<ignite::Texture>())
+                {
+                    saved = ignite::Texture::SerializeMetaFile(metaPath, h, tex->GetCreateInfo());
+                    if (saved)
+                    {
+                        tex->SetDirtyFlag(false);
+                        am->ReloadAssetAsync(h);
+                    }
+                }
+            }
+            else
+            {
+                asset->SetDirtyFlag(true);
+            }
+        }
+        else if (saveToDisk)
         {
             am->SuppressWatchPath(fullPath, 1500);
             saved = asset->Serialize(fullPath);
@@ -6046,7 +6100,7 @@ IGN_API bool Ignite_Importer_ImportTextureAsync(const char *sourcePath, const ch
 
     std::string extLower = src.extension().string();
     std::transform(extLower.begin(), extLower.end(), extLower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (extLower != ".png" && extLower != ".jpg" && extLower != ".jpeg" && extLower != ".hdr" && extLower != ".exr" && extLower != ".tga")
+    if (extLower != ".png" && extLower != ".jpg" && extLower != ".jpeg" && extLower != ".hdr" && extLower != ".exr" && extLower != ".tga" && extLower != ".dds")
     {
         SetLastError("Unsupported texture extension.");
         return false;

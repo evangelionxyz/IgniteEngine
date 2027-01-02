@@ -262,6 +262,20 @@ namespace ignite
             return value.empty() ? fallback : value;
         }
 
+        static std::filesystem::path PreferSiblingDDS(const std::filesystem::path &path)
+        {
+            if (path.empty())
+                return {};
+            if (ToLowerCopy(path.extension().string()) == ".dds")
+                return path;
+            std::filesystem::path ddsPath = path;
+            ddsPath.replace_extension(".dds");
+            std::error_code ec;
+            if (std::filesystem::exists(ddsPath, ec) && std::filesystem::is_regular_file(ddsPath, ec))
+                return ddsPath.lexically_normal();
+            return path;
+        }
+
         static std::filesystem::path ResolveFbxTexturePath(
             const std::filesystem::path &sourceDir,
             const char *rawFileName,
@@ -277,7 +291,13 @@ namespace ignite
                 const std::filesystem::path normalized = candidate.lexically_normal();
                 if (std::filesystem::exists(normalized, ec) && std::filesystem::is_regular_file(normalized, ec))
                 {
-                    return normalized;
+                    return PreferSiblingDDS(normalized);
+                }
+                std::filesystem::path ddsCandidate = normalized;
+                ddsCandidate.replace_extension(".dds");
+                if (ddsCandidate != normalized && std::filesystem::exists(ddsCandidate, ec) && std::filesystem::is_regular_file(ddsCandidate, ec))
+                {
+                    return ddsCandidate;
                 }
                 return {};
             };
@@ -535,14 +555,31 @@ namespace ignite
                         return true;
                     }
 
+                    const std::string extLower = ToLowerCopy(texturePath.extension().string());
+                    const bool isDDS = (extLower == ".dds");
+                    const std::string slotLower = ToLowerCopy(slotTypeName ? slotTypeName : "");
+                    const bool isColorSlot = (slotLower.find("base") != std::string::npos
+                        || slotLower.find("albedo") != std::string::npos
+                        || slotLower.find("diffuse") != std::string::npos
+                        || slotLower.find("emissive") != std::string::npos);
+
                     TextureCreateInfo createInfo;
                     createInfo.flip = true;
-                    createInfo.format = ToLowerCopy(texturePath.extension().string()) == ".exr" ? nri::Format::RGBA32_SFLOAT : nri::Format::RGBA8_UNORM;
+                    if (isDDS)
+                    {
+                        createInfo.format = isColorSlot ? nri::Format::RGBA8_SRGB : nri::Format::UNKNOWN;
+                        createInfo.mipLevels = 0;
+                        createInfo.keepCpuData = false;
+                    }
+                    else
+                    {
+                        createInfo.format = extLower == ".exr" ? nri::Format::RGBA32_SFLOAT : nri::Format::RGBA8_UNORM;
+                        createInfo.mipLevels = 4;
+                        createInfo.keepCpuData = true;
+                    }
                     createInfo.initialLayout = nri::Layout::SHADER_RESOURCE;
                     createInfo.keepInitialState = true;
-                    createInfo.keepCpuData = true;
                     createInfo.deferGpuCreate = true;
-                    createInfo.mipLevels = 4;
 
                     Ref<Texture> texture = Texture::Create(texturePath, createInfo, nullptr);
                     if (!texture || texture->GetWidth() == 0 || texture->GetHeight() == 0)
@@ -2749,8 +2786,24 @@ namespace ignite
                     else if (!image.uri.empty())
                     {
                         std::filesystem::path uriPath = baseDir.empty() ? std::filesystem::path(image.uri) : (baseDir / image.uri);
+                        uriPath = PreferSiblingDDS(uriPath);
+                        if (!std::filesystem::exists(uriPath))
+                        {
+                            std::filesystem::path ddsUri = uriPath;
+                            ddsUri.replace_extension(".dds");
+                            if (std::filesystem::exists(ddsUri))
+                                uriPath = ddsUri;
+                        }
                         if (std::filesystem::exists(uriPath))
                         {
+                            const bool isDDS = (ToLowerCopy(uriPath.extension().string()) == ".dds");
+                            if (isDDS)
+                            {
+                                createInfo.flip = false;
+                                createInfo.mipLevels = 0;
+                                createInfo.keepCpuData = false;
+                                createInfo.format = nri::Format::UNKNOWN;
+                            }
                             texture = Texture::Create(uriPath, createInfo, nullptr);
                             if (texture)
                             {

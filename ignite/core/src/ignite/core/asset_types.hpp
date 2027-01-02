@@ -178,6 +178,7 @@ namespace ignite
         { ".exr", AssetType::Texture },
         { ".hdr", AssetType::Texture },
         { ".tga", AssetType::Texture },
+        { ".dds", AssetType::Texture },
 
         { ".ixsp", AssetType::SpriteSheet },
 

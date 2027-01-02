@@ -544,7 +544,7 @@ namespace ignite
             nri::Descriptor *backBufferRTV = deviceManager ? deviceManager->GetCurrentBackBufferRTV() : nullptr;
             RenderTarget *backBufferRenderTarget = deviceManager ? deviceManager->GetCurrentBackBufferRenderTarget() : nullptr;
 
-            if (Texture::HasPendingUploads())
+            if (Texture::HasPendingUploads() || TextureStreamer::HasTrackedTextures())
             {
                 IGN_PROFILE_SCOPE("RenderThread::TextureAsyncUploads");
                 TextureStreamer::ProcessFrame();
@@ -710,12 +710,6 @@ namespace ignite
 
                 if (!m_RenderThreadRunning)
                     break;
-            }
-
-            if (Texture::HasPendingUploads())
-            {
-                IGN_PROFILE_SCOPE("RenderThread::TextureAsyncUploads");
-                TextureStreamer::ProcessFrame();
             }
 
             // Collect worker command lists with minimal lock hold.

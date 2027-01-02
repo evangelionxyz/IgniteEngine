@@ -310,7 +310,11 @@ static PSOutput EvaluateMeshPixelImpl(
         {
             float4 normalTexSample;
             IGN_SAMPLE_MATERIAL_TEX2D(normalTexSample, material.normalTextureIndex, sampler0, tiledUV, useExplicitGrad, tiledDdx, tiledDdy);
-            float3 tangentNormal = normalTexSample.rgb * 2.0f - 1.0f;
+            float2 nXY = normalTexSample.rg * 2.0f - 1.0f;
+            float nZ = (normalTexSample.b < 0.001f)
+                ? sqrt(saturate(1.0f - dot(nXY, nXY)))
+                : (normalTexSample.b * 2.0f - 1.0f);
+            float3 tangentNormal = float3(nXY, nZ);
             normalMapLength = length(tangentNormal);
             tangentNormal.xy *= material.normalScale;
             finalNormal = normalize(T * tangentNormal.x + B * tangentNormal.y + N * tangentNormal.z);

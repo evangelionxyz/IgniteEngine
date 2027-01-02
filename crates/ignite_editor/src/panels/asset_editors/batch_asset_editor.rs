@@ -92,7 +92,10 @@ fn norm_path_key(p: &str) -> String {
 }
 
 fn is_batch_editable_type(t: &str) -> bool {
-    matches!(t, "Material" | "Material2D" | "StaticMesh" | "SkeletalMesh")
+    matches!(
+        t,
+        "Material" | "Material2D" | "StaticMesh" | "SkeletalMesh" | "Texture"
+    )
 }
 
 fn file_mtime(path: &PathBuf) -> Option<SystemTime> {
@@ -1313,6 +1316,100 @@ pub fn render_batch_asset_editor(
                     .into_any_element(),
             ));
         }
+        "Texture" => {
+            let p_flip = make_patch_fn.clone();
+            let p_lin = make_patch_fn.clone();
+            let p_u = make_patch_fn.clone();
+            let p_v = make_patch_fn.clone();
+            let p_w = make_patch_fn.clone();
+            let p_cpu = make_patch_fn.clone();
+            let p_init = make_patch_fn.clone();
+
+            let flip = json_bool(&sample, "flip", false);
+            let linear = json_bool(&sample, "linearFilter", true);
+            let keep_cpu = json_bool(&sample, "keepCpuData", false);
+            let keep_init = json_bool(&sample, "keepInitialState", true);
+            let addr_u = json_i64(&sample, "addressU", 2);
+            let addr_v = json_i64(&sample, "addressV", 2);
+            let addr_w = json_i64(&sample, "addressW", 2);
+            let wrap_opts: &[(&str, i64)] =
+                &[("Repeat", 0), ("Mirror", 1), ("Clamp", 2), ("Border", 3)];
+
+            body = body.child(ae_card(
+                "batch-tex",
+                "Texture Batch Properties",
+                Icon::Image,
+                ACCENT_MATERIAL,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(batch_row(
+                        "Flip Vertically",
+                        "flip",
+                        &mixed,
+                        ui_switch("batch-tex-flip", flip, move |_, cx| {
+                            p_flip(json!({ "flip": !flip }), false, cx);
+                        })
+                        .into_any_element(),
+                    ))
+                    .child(batch_row(
+                        "Linear Filtering",
+                        "linearFilter",
+                        &mixed,
+                        ui_switch("batch-tex-lin", linear, move |_, cx| {
+                            p_lin(json!({ "linearFilter": !linear }), false, cx);
+                        })
+                        .into_any_element(),
+                    ))
+                    .child(batch_pill_row(
+                        "batch-tex-u",
+                        "Wrap U",
+                        "addressU",
+                        wrap_opts,
+                        addr_u,
+                        &mixed,
+                        Rc::new(move |val, cx| p_u(json!({ "addressU": val }), false, cx)),
+                    ))
+                    .child(batch_pill_row(
+                        "batch-tex-v",
+                        "Wrap V",
+                        "addressV",
+                        wrap_opts,
+                        addr_v,
+                        &mixed,
+                        Rc::new(move |val, cx| p_v(json!({ "addressV": val }), false, cx)),
+                    ))
+                    .child(batch_pill_row(
+                        "batch-tex-w",
+                        "Wrap W",
+                        "addressW",
+                        wrap_opts,
+                        addr_w,
+                        &mixed,
+                        Rc::new(move |val, cx| p_w(json!({ "addressW": val }), false, cx)),
+                    ))
+                    .child(batch_row(
+                        "Keep CPU Data",
+                        "keepCpuData",
+                        &mixed,
+                        ui_switch("batch-tex-cpu", keep_cpu, move |_, cx| {
+                            p_cpu(json!({ "keepCpuData": !keep_cpu }), false, cx);
+                        })
+                        .into_any_element(),
+                    ))
+                    .child(batch_row(
+                        "Keep Initial State",
+                        "keepInitialState",
+                        &mixed,
+                        ui_switch("batch-tex-init", keep_init, move |_, cx| {
+                            p_init(json!({ "keepInitialState": !keep_init }), false, cx);
+                        })
+                        .into_any_element(),
+                    ))
+                    .into_any_element(),
+            ));
+        }
         other => {
             body = body.child(
                 div()
@@ -1427,11 +1524,11 @@ mod tests {
     fn choose_active_group_prefers_largest_editable_group() {
         let mut groups = BTreeMap::new();
         groups.insert(
-            "Texture".to_string(),
+            "Audio".to_string(),
             vec![
-                (1, "a.png".into(), PathBuf::from("a.png")),
-                (2, "b.png".into(), PathBuf::from("b.png")),
-                (3, "c.png".into(), PathBuf::from("c.png")),
+                (1, "a.wav".into(), PathBuf::from("a.wav")),
+                (2, "b.wav".into(), PathBuf::from("b.wav")),
+                (3, "c.wav".into(), PathBuf::from("c.wav")),
             ],
         );
         groups.insert(
@@ -1446,9 +1543,34 @@ mod tests {
         assert_eq!(k, "Material");
         assert_eq!(v.len(), 2);
 
-        let (k2, v2) = choose_active_group(&groups, Some("Texture")).unwrap();
-        assert_eq!(k2, "Texture");
+        let (k2, v2) = choose_active_group(&groups, Some("Audio")).unwrap();
+        assert_eq!(k2, "Audio");
         assert_eq!(v2.len(), 3);
+    }
+
+    #[test]
+    fn texture_is_batch_editable_and_preferred_over_unsupported() {
+        assert!(is_batch_editable_type("Texture"));
+        let mut groups = BTreeMap::new();
+        groups.insert(
+            "Audio".to_string(),
+            vec![
+                (1, "a.wav".into(), PathBuf::from("a.wav")),
+                (2, "b.wav".into(), PathBuf::from("b.wav")),
+                (3, "c.wav".into(), PathBuf::from("c.wav")),
+            ],
+        );
+        groups.insert(
+            "Texture".to_string(),
+            vec![
+                (10, "t1.dds".into(), PathBuf::from("t1.dds")),
+                (11, "t2.dds".into(), PathBuf::from("t2.dds")),
+            ],
+        );
+
+        let (k, v) = choose_active_group(&groups, None).unwrap();
+        assert_eq!(k, "Texture");
+        assert_eq!(v.len(), 2);
     }
 
     #[test]

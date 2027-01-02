@@ -93,7 +93,19 @@ Use this skill when modifying asset import naming, FileWatcher hot-reload, GPU t
   - `HasAllowedExtension` and `GetAssetTypeFromExtension` are ASCII case-insensitive. `Ignite_Asset_Create` derives extensions from `GetAssetExtensionFromType`.
   - Enforce `IsPathContainedIn` on asset/folder/prefab/importer destination paths, run `Ignite_Project_New`/`Open` on the main thread, validate schema/name/dir before `CloseActive()`, and report rejections through thread-local `Ignite_GetLastError()`.
 
-## 7. Verification
+## 7. Standardized Native Binary Assets (`IGNA`), `.ixtex` & Binary-vs-Text Policy
+- **Unified 64-Byte `IgniteAssetHeader` (`ignite/core/src/ignite/core/asset_header.hpp` & `crates/ignite_core/src/asset/asset_header.rs`)**:
+  - Every native binary Ignite asset MUST start with the 64-byte little-endian `IgniteAssetHeader`: `fileMagic[4] = "IGNA"`, canonical 4CC `typeMagic[4]` (`ITEX`, `MESH`, `SKMS`, `SKEL`, `ANIM`, `TERR`, `IMAT`, `MT2D`, `SCEN`, `WRLD`, `PREF`, `IENV`, `WDGT`, `ISPR`, `AN2D`, `AC3D`, `AC2D`, `MONT`, `BLND`, `LOCO`, `ICUE`, `IMIX`, `ISRF`, `IVFX`, `IXSO`, `INPT`, `IACT`, `ICTX`, `IREG`), `formatVersion` (`uint16_t`), `headerSize` (`64`), `flags` (`ZLIB`, `CBOR`, `HAS_EDITOR_META`, `STREAMING_MIPS`), baked `assetHandle` (`uint64_t`), `assetType` (`uint32_t`), `engineVersion`, `payloadOffset`, `payloadSize`, `uncompressedSize`, and `payloadChecksum` (CRC32).
+  - Never invent ad-hoc top-level file magics or leave `FileHeader` unused. Maintain C++/Rust ABI parity (`static_assert(sizeof(IgniteAssetHeader) == 64)` and Rust `size_of` test).
+- **Native Binary `.ixtex` Texture Pipeline**:
+  - Never copy raw `.png`/`.jpg`/`.tga`/`.exr`/`.hdr`/`.dds` source images into `Assets/` during import; cook them into `.ixtex` (`IGNA` / `ITEX`) with auto-selected GPU block compression (`BC1`/`BC7` sRGB for color, `BC5` for normals, `BC4` for masks, `RGBA16F`/`BC6H` for HDR, `RGBA8` opt-out for crisp 2D UI/LUTs).
+  - Bake sampler/format metadata into the `.ixtex` header (no `.meta` sidecars) and store tail mips (`<= 64x64`) immediately after the mip table for single-read bootstrapping and O(1) offset-based `TextureStreamer` promotion. Keep external source path/hash in the optional Editor Footer for lossless re-import (stripped by `AssetPackager`).
+- **Binary vs. Text Asset Boundary**:
+  - **Must Stay Human-Readable Text**: `.ixproj`, `GameSettings.ign`, Editor UI/dock layout & user preferences, `.cs`, `.lua`, `.hlsl`, `.rml`/`.html`, `.rcss`/`.css`.
+  - **Must Be Binary (`IGNA`)**: All engine/runtime assets (Tier A structured assets via `IGNA` + CBOR + optional Zlib in `Serializer::SerializeBinary`, Tier B hot-path assets like `.ixtex`/`.mesh`/`.skmesh`/`.ixskel`/`.ixanim`/`.ter` and `AssetRegistry.ixreg` (`IREG`) via packed binary tables).
+  - **Dual-Read Migration Rule**: Loaders peek the first 4 bytes (`"IGNA"` → binary reader, `'{'` or legacy magic → backward-compatible legacy reader) so existing projects never break during migration.
+
+## 8. Verification
 Run the targeted C++ and Rust regression suites after modifying any of the subsystems above:
 ```powershell
 Push-Location D:\Dev\IgniteEngine\bin\Debug

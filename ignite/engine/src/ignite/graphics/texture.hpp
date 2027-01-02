@@ -5,9 +5,11 @@
 #define IGN_TEXTURE_HPP
 
 #include "ignite/asset/asset.hpp"
+#include "dds_loader.hpp"
 #include "mip_generator.hpp"
 
 #include <NRI.h>
+#include <mutex>
 #ifndef IGN_PLATFORM_ANDROID
 #include <openexr.h>
 #include <openexr_errors.h>
@@ -60,6 +62,7 @@ namespace ignite
         nri::AddressMode samplerAddressV = nri::AddressMode::CLAMP_TO_EDGE;
         nri::AddressMode samplerAddressW = nri::AddressMode::CLAMP_TO_EDGE;
         bool samplerLinearFiltering = true;
+        uint32_t maxTextureDimension = 0; // 0 = use TextureStreamerConfig::maxUncompressedDimension
     };
 
     namespace texture_utils
@@ -76,6 +79,60 @@ namespace ignite
         static bool IsExrFile(const std::filesystem::path &filepath)
         {
             return ToLowerCopy(filepath.extension().string()) == ".exr";
+        }
+
+        static bool IsDdsFile(const std::filesystem::path &filepath)
+        {
+            return ToLowerCopy(filepath.extension().string()) == ".dds";
+        }
+
+        static bool IsBlockCompressedFormat(nri::Format format)
+        {
+            switch (format)
+            {
+            case nri::Format::BC1_RGBA_UNORM:
+            case nri::Format::BC1_RGBA_SRGB:
+            case nri::Format::BC2_RGBA_UNORM:
+            case nri::Format::BC2_RGBA_SRGB:
+            case nri::Format::BC3_RGBA_UNORM:
+            case nri::Format::BC3_RGBA_SRGB:
+            case nri::Format::BC4_R_UNORM:
+            case nri::Format::BC4_R_SNORM:
+            case nri::Format::BC5_RG_UNORM:
+            case nri::Format::BC5_RG_SNORM:
+            case nri::Format::BC6H_RGB_UFLOAT:
+            case nri::Format::BC6H_RGB_SFLOAT:
+            case nri::Format::BC7_RGBA_UNORM:
+            case nri::Format::BC7_RGBA_SRGB:
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        static uint32_t GetBlockSizeBytes(nri::Format format)
+        {
+            switch (format)
+            {
+            case nri::Format::BC1_RGBA_UNORM:
+            case nri::Format::BC1_RGBA_SRGB:
+            case nri::Format::BC4_R_UNORM:
+            case nri::Format::BC4_R_SNORM:
+                return 8u;
+            case nri::Format::BC2_RGBA_UNORM:
+            case nri::Format::BC2_RGBA_SRGB:
+            case nri::Format::BC3_RGBA_UNORM:
+            case nri::Format::BC3_RGBA_SRGB:
+            case nri::Format::BC5_RG_UNORM:
+            case nri::Format::BC5_RG_SNORM:
+            case nri::Format::BC6H_RGB_UFLOAT:
+            case nri::Format::BC6H_RGB_SFLOAT:
+            case nri::Format::BC7_RGBA_UNORM:
+            case nri::Format::BC7_RGBA_SRGB:
+                return 16u;
+            default:
+                return 0u;
+            }
         }
 
 #ifndef IGN_PLATFORM_ANDROID
@@ -167,6 +224,14 @@ namespace ignite
         void FlipImageBuffer(std::vector<uint8_t> &data, int width, int height, int rowPitch);
     }
 
+    enum class TextureStreamingState : uint8_t
+    {
+        Idle = 0,
+        LoadingFromDisk,
+        ReadyToUpload,
+        Uploading
+    };
+
     class IGN_API Texture : public Asset
     {
     public:
@@ -200,15 +265,19 @@ namespace ignite
         // Asynchronous GPU upload queue management
         static void SubmitAsyncUpload(Ref<Texture> texture, std::function<void()> onComplete = nullptr);
         static void ProcessAsyncUploads(uint32_t maxUploadsPerFrame = 4, uint64_t maxBytesPerFrame = 16 * 1024 * 1024);
+        static void ProcessStreamedPromotions(const std::vector<Ref<Texture>> &textures);
+        static void PollCompletedAsyncUploads();
         static bool HasPendingUploads();
         static void ClearPendingUploads();
         static void RetireStagingBuffer(nri::Buffer *buffer);
+        static void RetireTexture(nri::Texture *texture);
         static void ClearRetiredStagingBuffers(uint64_t currentFrame, bool forceAll = false);
 
         bool IsUploadQueued() const { return m_UploadQueued.load(std::memory_order_acquire); }
         bool HasPendingCpuData() const { return !m_Buffer.empty() || m_UploadDataPrepared; }
 
         TextureCreateInfo GetCreateInfo() const { return m_CreateInfo; }
+        void SetCreateInfo(const TextureCreateInfo &ci) { m_CreateInfo = ci; }
         nri::Texture *GetHandle() const { return m_Handle; }
         nri::Descriptor *GetShaderResourceView() const { return m_ShaderResourceView; }
         nri::Descriptor *GetArrayShaderResourceView();
@@ -234,14 +303,31 @@ namespace ignite
         // Mip streaming residency control
         void SetStreamingEnabled(bool enabled) { m_StreamingEnabled = enabled; }
         bool IsStreamingEnabled() const { return m_StreamingEnabled; }
+        bool HasDDSBacking() const { return m_HasDDSBacking; }
+        uint32_t GetHandleBaseMip() const { return m_HandleBaseMip; }
         uint32_t GetResidentMipOffset() const { return m_ResidentMipOffset; }
         uint32_t GetTailMipOffset() const { return m_TailMipOffset; }
         uint32_t GetDesiredMipOffset() const { return m_DesiredMipOffset; }
         void SetDesiredMipOffset(uint32_t mip) { m_DesiredMipOffset = mip; }
         uint64_t GetEstimatedGPUBytes() const { return m_EstimatedGPUBytes; }
         uint64_t CalculateEstimatedGPUBytes(uint32_t residentMipOffset) const;
+        struct PendingStreamedPromotion
+        {
+            nri::Texture *newHandle = nullptr;
+            nri::Descriptor *newSRV = nullptr;
+            uint32_t targetMip = 0;
+        };
+
         void InitializeStreamingMetadata();
         bool SetResidentMipOffset(uint32_t newMipOffset);
+        TextureStreamingState GetStreamingState() const { return m_StreamingState.load(std::memory_order_acquire); }
+        uint32_t GetInFlightTargetMip() const { return m_InFlightTargetMip.load(std::memory_order_acquire); }
+        bool BeginAsyncMipPromotion(const Ref<Texture> &self, uint32_t targetMip);
+        bool CommitPendingStreamedMips(nri::CommandBuffer *cmd, std::vector<nri::Buffer *> *outStagingBuffers = nullptr, PendingStreamedPromotion *outDeferredPromotion = nullptr);
+        void ApplyCompletedStreamedPromotion(nri::Texture *newHandle, nri::Descriptor *newSRV, uint32_t targetMip);
+        void CancelUploadingState();
+        bool DemoteToTail();
+        uint64_t GetBufferCapacityBytes() const { return static_cast<uint64_t>(m_Buffer.capacity()); }
         nri::Layout GetCurrentLayout() const { return m_CurrentLayout; }
         nri::AccessBits GetCurrentAccess() const { return m_CurrentAccess; }
         nri::StageBits GetCurrentStages() const { return m_CurrentStages; }
@@ -289,10 +375,20 @@ namespace ignite
         std::vector<MipLevelData> m_PreparedMipChain;
 
         bool m_StreamingEnabled = false;
+        bool m_HasDDSBacking = false;
+        uint32_t m_HandleBaseMip = 0;
         uint32_t m_ResidentMipOffset = 0;
         uint32_t m_TailMipOffset = 0;
         uint32_t m_DesiredMipOffset = 0;
         uint64_t m_EstimatedGPUBytes = 0;
+        DDSHeaderInfo m_DDSInfo;
+        nri::Texture *m_TailHandle = nullptr;
+        nri::Descriptor *m_TailSRV = nullptr;
+        std::atomic<TextureStreamingState> m_StreamingState{ TextureStreamingState::Idle };
+        std::atomic<uint32_t> m_InFlightTargetMip{ 0 };
+        std::mutex m_StreamingMipMutex;
+        uint32_t m_PendingStreamTargetMip = 0;
+        std::vector<MipLevelData> m_PendingStreamMips;
 
         nri::AccessBits m_CurrentAccess = nri::AccessBits::SHADER_RESOURCE;
         nri::Layout m_CurrentLayout = nri::Layout::SHADER_RESOURCE;

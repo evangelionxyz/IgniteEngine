@@ -200,8 +200,9 @@ namespace ignite
                         continue;
                     }
 
-                    const bool writeEXR = texture->GetFormat() == nri::Format::RGBA32_SFLOAT;
-                    const std::string textureExtension = writeEXR ? ".exr" : ".png";
+                    const bool copyDDS = texture_utils::IsDdsFile(texture->GetFilepath()) || texture_utils::IsBlockCompressedFormat(texture->GetFormat());
+                    const bool writeEXR = !copyDDS && texture->GetFormat() == nri::Format::RGBA32_SFLOAT;
+                    const std::string textureExtension = copyDDS ? ".dds" : (writeEXR ? ".exr" : ".png");
                     const std::string cleanTexName = AssetImporter::SanitizeAssetName(name, "Texture");
 
                     std::unique_lock<std::mutex> sessionLock;
@@ -275,7 +276,18 @@ namespace ignite
                     if (textureHandle == AssetHandle(0))
                     {
                         LOG_INFO("[Asset Importer] Serializing new texture asset: {} -> {}", cleanTexName, relativeTexturePath.generic_string());
-                        if (writeEXR)
+                        if (copyDDS && !texture->GetFilepath().empty())
+                        {
+                            std::error_code copyEc;
+                            std::filesystem::copy_file(texture->GetFilepath(), textureOutputFullPath,
+                                std::filesystem::copy_options::overwrite_existing, copyEc);
+                            if (copyEc)
+                            {
+                                LOG_ERROR("[Asset Importer] Failed to copy DDS '{}' -> '{}': {}",
+                                    texture->GetFilepath().generic_string(), textureOutputFullPath.generic_string(), copyEc.message());
+                            }
+                        }
+                        else if (writeEXR)
                         {
                             BinarySerializer::SerializeTextureToEXR(texture, textureOutputFullPath);
                         }
@@ -1943,11 +1955,12 @@ namespace ignite
     Ref<Texture> AssetImporter::ImportTexture(AssetHandle handle, const AssetMetaData &metadata, AssetManager *assetManager)
     {
         TextureCreateInfo createInfo;
-        const std::string extension = metadata.filepath.extension().string();
+        const std::string extension = texture_utils::ToLowerCopy(metadata.filepath.extension().string());
         const bool isHDR = extension == ".hdr" || extension == ".exr";
+        const bool isDDS = extension == ".dds";
 
-        createInfo.format = isHDR ? nri::Format::RGBA32_SFLOAT : nri::Format::RGBA8_UNORM;
-        createInfo.mipLevels = isHDR ? 1 : 4;
+        createInfo.format = isDDS ? nri::Format::UNKNOWN : (isHDR ? nri::Format::RGBA32_SFLOAT : nri::Format::RGBA8_UNORM);
+        createInfo.mipLevels = isDDS ? 0 : (isHDR ? 1 : 4);
         createInfo.flip = isHDR;
         createInfo.initialLayout = nri::Layout::SHADER_RESOURCE;
         createInfo.keepInitialState = true; // should keep initial state
@@ -1959,13 +1972,14 @@ namespace ignite
     Ref<Texture> AssetImporter::ImportTexture(AssetHandle handle, const AssetMetaData &metadata, const TextureCreateInfo &createInfo, AssetManager *assetManager)
     {
         TextureCreateInfo importCreateInfo = createInfo;
+        const bool isDDS = texture_utils::IsDdsFile(metadata.filepath);
 
-        if (importCreateInfo.format == nri::Format::UNKNOWN)
+        if (!isDDS && importCreateInfo.format == nri::Format::UNKNOWN)
         {
             importCreateInfo.format = nri::Format::RGBA8_UNORM;
         }
 
-        if (importCreateInfo.mipLevels == 0)
+        if (!isDDS && importCreateInfo.mipLevels == 0)
         {
             importCreateInfo.mipLevels = 1;
         }
