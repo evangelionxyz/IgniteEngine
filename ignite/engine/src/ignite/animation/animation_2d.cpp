@@ -4,13 +4,8 @@
 
 #include "animation_2d.hpp"
 #include "ignite/core/logger.hpp"
+#include "ignite/serializer/serializer.hpp"
 
-#pragma warning(push)
-#pragma warning(disable : 4275 4251)
-#include <yaml-cpp/yaml.h>
-#pragma warning(pop)
-
-#include <fstream>
 #include <glm/glm.hpp>
 
 namespace ignite
@@ -68,35 +63,34 @@ namespace ignite
 
     bool Animation2D::Serialize(const std::filesystem::path &filepath)
     {
-        YAML::Emitter out;
-        out << YAML::BeginMap;
-        out << YAML::Key << "Animation2D" << YAML::Value << YAML::BeginMap;
-        out << YAML::Key << "Name" << YAML::Value << name;
-        out << YAML::Key << "TextureHandle" << YAML::Value << static_cast<uint64_t>(textureHandle);
-        out << YAML::Key << "FPS" << YAML::Value << fps;
-        out << YAML::Key << "Loop" << YAML::Value << loop;
+        Serializer sr(filepath);
+        sr.BeginMap();
+        sr.BeginMap("Animation2D");
+        sr.AddKeyValue("Name", name);
+        sr.AddKeyValue("TextureHandle", static_cast<uint64_t>(textureHandle));
+        sr.AddKeyValue("FPS", fps);
+        sr.AddKeyValue("Loop", loop);
 
-        out << YAML::Key << "Frames" << YAML::Value << YAML::BeginSeq;
+        sr.BeginSequence("Frames");
         for (const auto &f : frames)
         {
-            out << YAML::BeginMap;
-            out << YAML::Key << "UV0" << YAML::Value << YAML::Flow << YAML::BeginSeq << f.uv0.x << f.uv0.y << YAML::EndSeq;
-            out << YAML::Key << "UV1" << YAML::Value << YAML::Flow << YAML::BeginSeq << f.uv1.x << f.uv1.y << YAML::EndSeq;
-            out << YAML::EndMap;
+            sr.BeginMap();
+            sr.AddKeyValue("UV0", f.uv0);
+            sr.AddKeyValue("UV1", f.uv1);
+            sr.EndMap();
         }
-        out << YAML::EndSeq;
+        sr.EndSequence();
 
-        out << YAML::EndMap; // Animation2D
-        out << YAML::EndMap; // root
+        sr.EndMap(); // Animation2D
+        sr.EndMap(); // root
 
-        std::ofstream file(filepath);
-        if (!file.is_open())
+        if (filepath.has_parent_path())
         {
-            LOG_ERROR("[Animation2D] Failed to open file for writing: {}", filepath.string());
-            return false;
+            std::error_code ec;
+            std::filesystem::create_directories(filepath.parent_path(), ec);
         }
 
-        file << out.c_str();
+        sr.Serialize();
         SetDirtyFlag(false);
         LOG_INFO("[Animation2D] Serialized to {}", filepath.string());
         return true;
@@ -104,24 +98,13 @@ namespace ignite
 
     Ref<Animation2D> Animation2D::Deserialize(const std::filesystem::path &filepath)
     {
-        if (!std::filesystem::exists(filepath))
+        const JsonNode root = Serializer::Deserialize(filepath);
+        if (!root)
         {
-            LOG_ERROR("[Animation2D] File does not exist: {}", filepath.string());
             return nullptr;
         }
 
-        YAML::Node root;
-        try
-        {
-            root = YAML::LoadFile(filepath.string());
-        }
-        catch (const YAML::Exception &e)
-        {
-            LOG_ERROR("[Animation2D] YAML parse error: {}", e.what());
-            return nullptr;
-        }
-
-        YAML::Node node = root["Animation2D"];
+        const JsonNode node = root["Animation2D"];
         if (!node)
             return nullptr;
 
@@ -132,9 +115,9 @@ namespace ignite
         if (auto n = node["FPS"])           anim->fps = n.as<float>();
         if (auto n = node["Loop"])          anim->loop = n.as<bool>();
 
-        if (YAML::Node framesNode = node["Frames"]; framesNode && framesNode.IsSequence())
+        if (const JsonNode framesNode = node["Frames"]; framesNode && framesNode.IsSequence())
         {
-            for (const auto &frameNode : framesNode)
+            for (const JsonNode &frameNode : framesNode)
             {
                 Frame f;
                 if (auto uv0 = frameNode["UV0"]; uv0 && uv0.IsSequence() && uv0.size() == 2)

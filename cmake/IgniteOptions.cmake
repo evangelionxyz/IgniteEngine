@@ -220,6 +220,7 @@ set(IGNITE_COMMON_INCLUDE_DIRS
     "${PROJECT_SOURCE_DIR}/ignite/test/src"
     "${PROJECT_SOURCE_DIR}/ignite/net/src"
     "${IGNITE_THIRDPARTY_ROOT}/BOX2D/include"
+    "${IGNITE_THIRDPARTY_ROOT}/bc7enc_rdo"
     "${IGNITE_THIRDPARTY_ROOT}/D3D12MemoryAllocator/include"
     "${IGNITE_THIRDPARTY_ROOT}/D3D12MemoryAllocator/src"
     "${IGNITE_THIRDPARTY_ROOT}/DirectX-Headers/include"
@@ -263,7 +264,6 @@ set(IGNITE_COMMON_INCLUDE_DIRS
     "${IGNITE_THIRDPARTY_ROOT}/Vulkan-Headers/include"
     "${IGNITE_THIRDPARTY_ROOT}/VulkanMemoryAllocator/include"
     "${IGNITE_THIRDPARTY_ROOT}/VulkanMemoryAllocator/src"
-    "${IGNITE_THIRDPARTY_ROOT}/YAML/include"
     "${IGNITE_THIRDPARTY_ROOT}/ZLIB"
 )
 

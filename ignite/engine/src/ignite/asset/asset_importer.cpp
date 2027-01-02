@@ -25,6 +25,9 @@
 #include "ignite/graphics/objects/mesh.hpp"
 #include "ignite/graphics/renderer.hpp"
 #include "ignite/graphics/gpu_upload_sync.hpp"
+#include "ignite/graphics/ixtex_format.hpp"
+#include "ignite/graphics/texture_compressor.hpp"
+#include "ignite/core/asset_header.hpp"
 
 #include "ignite/animation/skeleton.hpp"
 #include "ignite/animation/skeletal_animation.hpp"
@@ -200,9 +203,22 @@ namespace ignite
                         continue;
                     }
 
-                    const bool copyDDS = texture_utils::IsDdsFile(texture->GetFilepath()) || texture_utils::IsBlockCompressedFormat(texture->GetFormat());
-                    const bool writeEXR = !copyDDS && texture->GetFormat() == nri::Format::RGBA32_SFLOAT;
-                    const std::string textureExtension = copyDDS ? ".dds" : (writeEXR ? ".exr" : ".png");
+                    static constexpr std::array<TextureUsage, 5> kSlotUsages =
+                    {
+                        TextureUsage::DefaultColor, // 0: BaseColor
+                        TextureUsage::DefaultColor, // 1: Emissive
+                        TextureUsage::ORMPacked,    // 2: MetallicRoughness
+                        TextureUsage::NormalMap,    // 3: Normal
+                        TextureUsage::MaskLinear,   // 4: Occlusion
+                    };
+
+                    const bool isHDR = (texture->GetFormat() == nri::Format::RGBA32_SFLOAT)
+                        || (ToLowerAsciiCopy(texture->GetFilepath().extension().string()) == ".exr")
+                        || (ToLowerAsciiCopy(texture->GetFilepath().extension().string()) == ".hdr");
+                    const TextureUsage texUsage = isHDR
+                        ? TextureUsage::HDR
+                        : ((j < kSlotUsages.size()) ? kSlotUsages[j] : IxTexIO::InferUsageFromSlotName(name));
+                    const std::string textureExtension = ".ixtex";
                     const std::string cleanTexName = AssetImporter::SanitizeAssetName(name, "Texture");
 
                     std::unique_lock<std::mutex> sessionLock;
@@ -273,32 +289,71 @@ namespace ignite
 
                     AssetHandle textureHandle = allowOverwrite ? assetManager->GetAssetHandle(relativeTexturePath) : AssetHandle(0);
                     assetManager->SuppressWatchPath(textureOutputFullPath, 1500);
-                    if (textureHandle == AssetHandle(0))
+                    const bool isNewTextureHandle = (textureHandle == AssetHandle(0));
+                    if (isNewTextureHandle)
                     {
-                        LOG_INFO("[Asset Importer] Serializing new texture asset: {} -> {}", cleanTexName, relativeTexturePath.generic_string());
-                        if (copyDDS && !texture->GetFilepath().empty())
-                        {
-                            std::error_code copyEc;
-                            std::filesystem::copy_file(texture->GetFilepath(), textureOutputFullPath,
-                                std::filesystem::copy_options::overwrite_existing, copyEc);
-                            if (copyEc)
-                            {
-                                LOG_ERROR("[Asset Importer] Failed to copy DDS '{}' -> '{}': {}",
-                                    texture->GetFilepath().generic_string(), textureOutputFullPath.generic_string(), copyEc.message());
-                            }
-                        }
-                        else if (writeEXR)
-                        {
-                            BinarySerializer::SerializeTextureToEXR(texture, textureOutputFullPath);
-                        }
-                        else
-                        {
-                            BinarySerializer::SerializeTextureToPNG(texture, textureOutputFullPath);
-                        }
-                        assetManager->SuppressWatchPath(textureOutputFullPath, 1500);
-
                         textureHandle = AssetHandle();
+                        LOG_INFO("[Asset Importer] Cooking new .ixtex texture asset: {} -> {}", cleanTexName, relativeTexturePath.generic_string());
+                    }
+                    else
+                    {
+                        LOG_INFO("[Asset Importer] Re-cooking existing .ixtex texture asset: {} -> {} (Handle: {})", cleanTexName, relativeTexturePath.generic_string(), static_cast<uint64_t>(textureHandle));
+                    }
 
+                    TextureCompressionOptions cookOpts{};
+                    cookOpts.quality = TextureCompressionQuality::Normal;
+                    cookOpts.sRGB = (texUsage == TextureUsage::DefaultColor || texUsage == TextureUsage::ColorAlpha);
+                    cookOpts.flip = texture->GetCreateInfo().flip;
+                    cookOpts.generateMips = true;
+                    cookOpts.addressU = texture->GetCreateInfo().samplerAddressU;
+                    cookOpts.addressV = texture->GetCreateInfo().samplerAddressV;
+                    cookOpts.addressW = texture->GetCreateInfo().samplerAddressW;
+                    cookOpts.filterLinear = texture->GetCreateInfo().samplerLinearFiltering;
+
+                    std::string cookError;
+                    bool cookedOk = false;
+                    std::error_code srcEc;
+                    if (!texture->GetFilepath().empty() && std::filesystem::exists(texture->GetFilepath(), srcEc) && !srcEc)
+                    {
+                        cookOpts.sourcePath = texture->GetFilepath().generic_string();
+                        cookedOk = TextureCompressor::CookFromFile(
+                            texture->GetFilepath(),
+                            textureOutputFullPath,
+                            static_cast<uint64_t>(textureHandle),
+                            texUsage,
+                            cookOpts,
+                            &cookError);
+                    }
+                    else if (!texture->GetBuffer().empty())
+                    {
+                        cookOpts.flip = false; // Memory buffer is already in final orientation if prepared
+                        cookedOk = TextureCompressor::CookFromMemory(
+                            texture->GetBuffer().data(),
+                            texture->GetBuffer().size(),
+                            static_cast<uint32_t>(texture->GetWidth()),
+                            static_cast<uint32_t>(texture->GetHeight()),
+                            texture->GetFormat() == nri::Format::RGBA32_SFLOAT,
+                            textureOutputFullPath,
+                            static_cast<uint64_t>(textureHandle),
+                            texUsage,
+                            cookOpts,
+                            nullptr,
+                            &cookError);
+                    }
+                    else
+                    {
+                        cookError = "Texture has neither an existing source file nor CPU pixel data";
+                    }
+
+                    if (!cookedOk)
+                    {
+                        LOG_ERROR("[Asset Importer] Failed to cook .ixtex '{}' -> '{}': {}",
+                            cleanTexName, textureOutputFullPath.generic_string(), cookError);
+                    }
+                    assetManager->SuppressWatchPath(textureOutputFullPath, 1500);
+
+                    if (isNewTextureHandle)
+                    {
                         AssetMetaData textureMD;
                         textureMD.filepath = relativeTexturePath;
                         textureMD.type = AssetType::Texture;
@@ -308,16 +363,6 @@ namespace ignite
                     }
                     else
                     {
-                        LOG_INFO("[Asset Importer] Overwriting existing texture asset: {} -> {} (Handle: {})", cleanTexName, relativeTexturePath.generic_string(), static_cast<uint64_t>(textureHandle));
-                        if (writeEXR)
-                        {
-                            BinarySerializer::SerializeTextureToEXR(texture, textureOutputFullPath);
-                        }
-                        else
-                        {
-                            BinarySerializer::SerializeTextureToPNG(texture, textureOutputFullPath);
-                        }
-                        assetManager->SuppressWatchPath(textureOutputFullPath, 1500);
                         if (Ref<Asset> prevTex = assetManager->TryGetAsset(textureHandle))
                         {
                             assetManager->DeferReleaseResource(prevTex);
@@ -1956,12 +2001,13 @@ namespace ignite
     {
         TextureCreateInfo createInfo;
         const std::string extension = texture_utils::ToLowerCopy(metadata.filepath.extension().string());
+        const bool isIxTex = (extension == ".ixtex") || IsIgniteBinaryFile(metadata.filepath);
         const bool isHDR = extension == ".hdr" || extension == ".exr";
         const bool isDDS = extension == ".dds";
 
-        createInfo.format = isDDS ? nri::Format::UNKNOWN : (isHDR ? nri::Format::RGBA32_SFLOAT : nri::Format::RGBA8_UNORM);
-        createInfo.mipLevels = isDDS ? 0 : (isHDR ? 1 : 4);
-        createInfo.flip = isHDR;
+        createInfo.format = (isIxTex || isDDS) ? nri::Format::UNKNOWN : (isHDR ? nri::Format::RGBA32_SFLOAT : nri::Format::RGBA8_UNORM);
+        createInfo.mipLevels = (isIxTex || isDDS) ? 0 : (isHDR ? 1 : 4);
+        createInfo.flip = isIxTex ? false : isHDR;
         createInfo.initialLayout = nri::Layout::SHADER_RESOURCE;
         createInfo.keepInitialState = true; // should keep initial state
         createInfo.deferGpuCreate = true;
@@ -1972,14 +2018,16 @@ namespace ignite
     Ref<Texture> AssetImporter::ImportTexture(AssetHandle handle, const AssetMetaData &metadata, const TextureCreateInfo &createInfo, AssetManager *assetManager)
     {
         TextureCreateInfo importCreateInfo = createInfo;
+        const bool isIxTex = (texture_utils::ToLowerCopy(metadata.filepath.extension().string()) == ".ixtex")
+            || IsIgniteBinaryFile(metadata.filepath);
         const bool isDDS = texture_utils::IsDdsFile(metadata.filepath);
 
-        if (!isDDS && importCreateInfo.format == nri::Format::UNKNOWN)
+        if (!isIxTex && !isDDS && importCreateInfo.format == nri::Format::UNKNOWN)
         {
             importCreateInfo.format = nri::Format::RGBA8_UNORM;
         }
 
-        if (!isDDS && importCreateInfo.mipLevels == 0)
+        if (!isIxTex && !isDDS && importCreateInfo.mipLevels == 0)
         {
             importCreateInfo.mipLevels = 1;
         }
@@ -1997,7 +2045,10 @@ namespace ignite
         }
 
         result->handle = handle;
-        result->PrepareUploadData(4);
+        if (!isIxTex)
+        {
+            result->PrepareUploadData(4);
+        }
 
         Texture::SubmitAsyncUpload(result, [texture = result]()
         {

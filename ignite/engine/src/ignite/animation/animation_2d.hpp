@@ -14,7 +14,7 @@
 namespace ignite
 {
     // Animation2D: a single animation clip (e.g. "Idle", "Run")
-    // Serialized to .anim2d (YAML)
+    // Serialized to .anim2d (JSON)
     class IGN_API Animation2D : public Asset
     {
     public:

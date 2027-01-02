@@ -12,6 +12,7 @@
 #include <openexr_errors.h>
 #endif
 
+#include "ignite/core/asset_header.hpp"
 #include "ignite/animation/skeletal_animation.hpp"
 #include "ignite/animation/skeleton.hpp"
 #include "ignite/graphics/renderer.hpp"
@@ -30,18 +31,6 @@
 
 namespace ignite
 {
-    struct FileHeader
-    {
-        char engineVersion[4]; // 4 B OFFSET 0
-        char magic[4];         // 4 B OFFSET 4 - identifier (e.g SKEL for skeleton)
-        char fileFormat[3];    // 3 B OFFSET 8 - major.minor.revision
-        uint8_t compression;   // 1 B OFFSET 10 - compression flag (0 = none, 1 = zlib)
-        // ^ 12 bytes
-
-        uint64_t payloadSize;   // 8 B OFFSET 12 - uncompressed size, Fast sanity check, file length
-        char userDetails[36];   // 36 B OFFSET 20 - e.g artist name, tool version, date
-    };
-
     struct DiskJoint
     {
         uint32_t nameOffset;          // into the string table
@@ -567,13 +556,9 @@ namespace ignite
             const uint32_t foliageCount = static_cast<uint32_t>(terrain->foliageTypes.size());
             const uint32_t persistentMipRes = std::min(res, 512u);
 
-            static constexpr char kMagic[4] = { 'T', 'E', 'R', '2' };
-            static constexpr uint32_t kVersion = 2;
-            static constexpr uint32_t kFlags = 1; // bit 0: zlib compressed
+            // Payload starts at byte 64 immediately after the standardized IgniteAssetHeader (IGNA / TERR).
+            constexpr uint64_t kHeaderSize = sizeof(IgniteAssetHeader);
 
-            AppendBytes(buffer, kMagic, 4);
-            AppendRaw(buffer, kVersion);
-            AppendRaw(buffer, kFlags);
             AppendRaw(buffer, res);
             AppendRaw(buffer, splatRes);
             AppendRaw(buffer, tileSize);
@@ -734,7 +719,7 @@ namespace ignite
                     CompressBytesZlib(tileRaw.data(), tileRaw.size(), tileComp);
 
                     auto &entry = directory[tIdx];
-                    entry.fileOffset = static_cast<uint64_t>(buffer.size());
+                    entry.fileOffset = kHeaderSize + static_cast<uint64_t>(buffer.size());
                     entry.uncompressedBytes = static_cast<uint32_t>(tileRaw.size());
                     entry.compressedBytes = static_cast<uint32_t>(tileComp.size());
                     entry.minH = minH;
@@ -758,6 +743,17 @@ namespace ignite
                 AppendBytes(buffer, terrain->holeMask.data(), terrain->holeMask.size());
             }
 
+            IgniteAssetHeader hdr = MakeAssetHeader(AssetType::Terrain, terrain->handle, 1, IGN_ASSET_FLAG_NONE);
+            hdr.payloadOffset = kHeaderSize;
+            hdr.payloadSize = static_cast<uint64_t>(buffer.size());
+            hdr.uncompressedSize = static_cast<uint64_t>(buffer.size());
+            hdr.payloadChecksum = buffer.empty() ? 0u : ComputeCRC32(buffer.data(), buffer.size());
+
+            std::vector<std::byte> fileBuffer(sizeof(IgniteAssetHeader) + buffer.size());
+            std::memcpy(fileBuffer.data(), &hdr, sizeof(IgniteAssetHeader));
+            if (!buffer.empty())
+                std::memcpy(fileBuffer.data() + sizeof(IgniteAssetHeader), buffer.data(), buffer.size());
+
             if (!filepath.empty())
             {
                 std::error_code ec;
@@ -770,7 +766,7 @@ namespace ignite
                     std::ofstream of(tempPath, std::ios::binary | std::ios::trunc);
                     if (of.is_open())
                     {
-                        of.write(reinterpret_cast<const char *>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
+                        of.write(reinterpret_cast<const char *>(fileBuffer.data()), static_cast<std::streamsize>(fileBuffer.size()));
                     }
                 }
                 std::filesystem::rename(tempPath, filepath, ec);
@@ -783,7 +779,7 @@ namespace ignite
                 }
             }
 
-            return buffer;
+            return fileBuffer;
         }
 
         static bool ReadTerrainTile(const std::filesystem::path &filepath, uint32_t tileX, uint32_t tileZ, TerrainTilePayload &outTile)
@@ -793,18 +789,22 @@ namespace ignite
             if (!inFile.is_open())
                 return false;
 
-            char magic[4] = {};
-            if (!ReadRaw(inFile, magic, 4) || std::memcmp(magic, "TER2", 4) != 0)
+            IgniteAssetHeader hdr{};
+            if (!ReadRaw(inFile, &hdr, sizeof(IgniteAssetHeader)))
+                return false;
+            if (!ValidateAssetHeader(hdr, AssetType::Terrain))
                 return false;
 
-            uint32_t version = 0, flags = 0, res = 0, splatRes = 0, tileSize = 0;
+            inFile.seekg(static_cast<std::streamoff>(hdr.payloadOffset), std::ios::beg);
+            if (inFile.fail())
+                return false;
+
+            uint32_t res = 0, splatRes = 0, tileSize = 0;
             float worldSize = 0.0f, maxHeight = 0.0f;
             uint64_t texHandle = 0;
             uint32_t layerCount = 0, foliageCount = 0, persistentMipRes = 0;
 
-            if (!ReadRaw(inFile, &version) || version != 2 ||
-                !ReadRaw(inFile, &flags) ||
-                !ReadRaw(inFile, &res) ||
+            if (!ReadRaw(inFile, &res) ||
                 !ReadRaw(inFile, &splatRes) ||
                 !ReadRaw(inFile, &tileSize) ||
                 !ReadRaw(inFile, &worldSize) ||
@@ -948,45 +948,18 @@ namespace ignite
                 return nullptr;
             }
 
-            char magic[4] = {};
-            if (!ReadRaw(inFile, magic, 4))
+            IgniteAssetHeader hdr{};
+            if (!ReadRaw(inFile, &hdr, sizeof(IgniteAssetHeader)))
+                return nullptr;
+            if (!ValidateAssetHeader(hdr, AssetType::Terrain))
                 return nullptr;
 
-            // Legacy v0 fallback if magic != "TER2"
-            if (std::memcmp(magic, "TER2", 4) != 0)
-            {
-                inFile.clear();
-                inFile.seekg(0, std::ios::beg);
-
-                Ref<TerrainData> terrain = CreateRef<TerrainData>();
-                ReadRaw(inFile, &terrain->resolution);
-                ReadRaw(inFile, &terrain->worldSize);
-                ReadRaw(inFile, &terrain->maxHeight);
-
-                uint64_t texHandle = 0;
-                ReadRaw(inFile, &texHandle);
-                terrain->heightmapTextureHandle = AssetHandle(texHandle);
-
-                uint32_t heightCount = 0;
-                ReadRaw(inFile, &heightCount);
-                if (heightCount > 0)
-                {
-                    terrain->heightmap.resize(heightCount);
-                    ReadRaw(inFile, terrain->heightmap.data(), heightCount * sizeof(float));
-                }
-
-                terrain->InitSplatAndMasks(terrain->resolution);
-                terrain->InitDefaultLayers();
-                inFile.close();
-                terrain->dirty = true;
-                return terrain;
-            }
-
-            uint32_t version = 0, flags = 0;
-            if (!ReadRaw(inFile, &version) || version != 2 || !ReadRaw(inFile, &flags))
+            inFile.seekg(static_cast<std::streamoff>(hdr.payloadOffset), std::ios::beg);
+            if (inFile.fail())
                 return nullptr;
 
             Ref<TerrainData> terrain = CreateRef<TerrainData>();
+            terrain->handle = AssetHandle(hdr.assetHandle);
             uint64_t texHandle = 0;
             uint32_t layerCount = 0, foliageCount = 0, persistentMipRes = 0;
 

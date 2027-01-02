@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+#include "test_paths.hpp"
 #include <gtest/gtest.h>
 
 #include "ignite/animation/ik_solver.hpp"
@@ -278,12 +279,10 @@ TEST(M3PhysicsTest, StaticSensorTriggersAndSpatialQueriesAndVehicle)
 
 TEST(M3AnimationAndAITests, LocomotionPacksAndNavCrowdBehaviorTreeIKRagdoll)
 {
-    const std::filesystem::path malePack = "D:/Dev/IgniteProject/Male Locomotion Pack";
-    const std::filesystem::path pistolPack = "D:/Dev/IgniteProject/Pistol_Handgun Locomotion Pack";
-    if (!std::filesystem::exists(malePack / "Y Bot.fbx") || !std::filesystem::exists(pistolPack / "Y Bot.fbx"))
-    {
-        GTEST_SKIP() << "Mixamo locomotion packs not found on disk";
-    }
+    const std::filesystem::path malePack = ignite::test::ExternalAssetsDir() / "Male Locomotion Pack";
+    const std::filesystem::path pistolPack = ignite::test::ExternalAssetsDir() / "Pistol_Handgun Locomotion Pack";
+    IGNITE_REQUIRE_TEST_PATH(malePack / "Y Bot.fbx");
+    IGNITE_REQUIRE_TEST_PATH(pistolPack / "Y Bot.fbx");
 
     AssetManager *am = AssetManager::GetInstance();
     ASSERT_NE(am, nullptr);

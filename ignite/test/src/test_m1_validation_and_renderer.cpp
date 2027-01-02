@@ -218,7 +218,7 @@ namespace
 
         const uint64_t hashA = ignite::ComputeSceneBakeHash(&sceneA);
 
-        // Negate quaternion (identical rotation) and inject tiny YAML text roundtrip jitter.
+        // Negate quaternion (identical rotation) and inject tiny text roundtrip jitter.
         tcA.world.translation = glm::vec3(1.000001f, 1.999999f, 3.0000004f);
         tcA.world.rotation = -tcA.world.rotation;
         const uint64_t hashB = ignite::ComputeSceneBakeHash(&sceneA);

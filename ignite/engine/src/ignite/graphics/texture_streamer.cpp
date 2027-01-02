@@ -202,7 +202,7 @@ namespace ignite
                     continue;
 
                 const uint64_t beforeBytes = c.tex->GetEstimatedGPUBytes();
-                const bool demoted = c.tex->HasDDSBacking()
+                const bool demoted = c.tex->HasStreamingBacking()
                     ? c.tex->DemoteToTail()
                     : c.tex->SetResidentMipOffset(tailMip);
                 if (demoted)
@@ -248,7 +248,7 @@ namespace ignite
                     if (c.tex->GetResidentMipOffset() < tailMip)
                     {
                         const uint64_t beforeBytes = c.tex->GetEstimatedGPUBytes();
-                        const bool demoted = c.tex->HasDDSBacking()
+                        const bool demoted = c.tex->HasStreamingBacking()
                             ? c.tex->DemoteToTail()
                             : c.tex->SetResidentMipOffset(tailMip);
                         if (demoted)
@@ -308,7 +308,7 @@ namespace ignite
             if (projectedVRAM + deltaBytes > s_Config.vramBudgetBytes)
                 continue;
 
-            if (c.tex->HasDDSBacking() && hasGpuDevice && Application::IsRenderThreadRunning())
+            if (c.tex->HasStreamingBacking() && hasGpuDevice && Application::IsRenderThreadRunning())
             {
                 if (s_InFlightDiskReadCount >= s_Config.maxConcurrentDiskReads)
                     continue;

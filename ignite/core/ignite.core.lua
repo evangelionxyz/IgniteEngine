@@ -29,7 +29,6 @@ project "Ignite.Core"
         "%{IncludeDir.FILEWATCHER}",
         "%{IncludeDir.OPENEXR}",
         "%{IncludeDir.IMATH}",
-        "%{IncludeDir.YAMLCPP}",
         "%{IncludeDir.TINYGLTF}",
         "%{IncludeDir.FMOD}",
         "%{IncludeDir.SDL3}",

@@ -34,7 +34,14 @@ scripts/obj
 openspec
 __pycache__
 ignite/test/test-resources/temp
+ignite/test/generated/
 test-resources
+projects/TestProjects/.temp/
+projects/TestProjects/AssetAndSceneTest/
+projects/TestProjects/PhysicsAndCCTest/
+projects/TestProjects/GameplayAndInputTest/
+projects/TestProjects/RenderingAndGITest/
+projects/TestProjects/ScriptingTest/
 IgniteEditor/obj
 msbuild.binlog
 *.DotSettings.user

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+#include "shared_test_project.hpp"
 #include <gtest/gtest.h>
 
 #include "ignite/animation/animator/animator_controller.hpp"
@@ -87,35 +88,15 @@ namespace
             }
 
             m_Project.reset();
-            Project::CloseActive();
-
-            if (!m_ProjectDir.empty())
-            {
-                std::error_code ec;
-                std::filesystem::remove_all(m_ProjectDir, ec);
-            }
         }
 
         Ref<Project> CreateProject(const std::string &name)
         {
-            const std::filesystem::path root = vfs::GetExecutableDirectory() / "test-resources";
-            m_ProjectDir = root / "temp" / name;
-
-            std::error_code ec;
-            if (std::filesystem::exists(m_ProjectDir, ec))
-                std::filesystem::remove_all(m_ProjectDir, ec);
-            std::filesystem::create_directories(m_ProjectDir, ec);
-
-            ProjectInfo info{};
-            info.name = name;
-            info.filepath = m_ProjectDir / (name + ".ixproj");
-            info.rootDirectory = m_ProjectDir;
-            info.assetDirectory = "Assets";
-            info.scriptsDirectory = "Scripts";
-            info.assetRegistryFilepath = "AssetRegistry.ixreg";
-            info.configuration = ProjectConfiguration::Debug;
-
-            Ref<Project> project = Project::Create(info);
+            Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+                ignite::test::AssetAndSceneTestTag::Name,
+                ignite::test::AssetAndSceneTestTag::GenerateCSharpProject);
+            m_ProjectDir = ignite::test::SharedTestProjectManager::GetSubdir(
+                ignite::test::AssetAndSceneTestTag::Name, name, true);
             if (project)
                 m_AM->SetActiveProject(project);
             return project;

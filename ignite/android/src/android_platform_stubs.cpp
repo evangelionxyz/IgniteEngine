@@ -204,8 +204,8 @@ extern "C"
     }
 
 
-    IgniteResult Ignite_Rust_Serialize_Metadata_Yaml(uint64_t, const char *, Ignite_AssetType, char *, size_t) { return IgniteResult_ErrOperationFailed; }
-    IgniteResult Ignite_Rust_Deserialize_Metadata_Yaml(const char *, char *, size_t, Ignite_AssetType *) { return IgniteResult_ErrOperationFailed; }
+    IgniteResult Ignite_Rust_Serialize_Metadata_Json(uint64_t, const char *, Ignite_AssetType, char *, size_t) { return IgniteResult_ErrOperationFailed; }
+    IgniteResult Ignite_Rust_Deserialize_Metadata_Json(const char *, char *, size_t, Ignite_AssetType *) { return IgniteResult_ErrOperationFailed; }
     IgniteResult Ignite_Rust_Serialize_Metadata_Binary(uint64_t, const char *, Ignite_AssetType, uint64_t *, const uint8_t **, size_t *) { return IgniteResult_ErrOperationFailed; }
 
     uint64_t Ignite_Rust_Scene_Load_File(const char *) { return 0; }

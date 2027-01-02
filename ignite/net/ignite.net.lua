@@ -23,7 +23,6 @@ project "Ignite.Network"
 
         "JOLT",
         "ZLIB",
-        "yaml-cpp",
         "Lua",
         "UmbraShaderCompiler",
         "IMGUI",
@@ -54,7 +53,6 @@ project "Ignite.Network"
         "%{IncludeDir.BOX2D}",
         "%{IncludeDir.FMOD}",
         "%{IncludeDir.ZLIB}",
-        "%{IncludeDir.YAMLCPP}",
         "%{IncludeDir.NRI}/Include",
         "%{IncludeDir.NRI}/Source",
         "%{IncludeDir.SDL3}",

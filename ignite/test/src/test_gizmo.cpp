@@ -23,6 +23,7 @@
 #include "ignite/scene/scene.hpp"
 #include "ignite/scene/scene_manager.hpp"
 
+#include "shared_test_project.hpp"
 #include <gtest/gtest.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -631,16 +632,14 @@ namespace ignite::tests
 
     TEST(GizmoGPURenderAndWorldReaction, DepthOcclusionDimmingWorldLightingOrthoAndResize)
     {
-        const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteGizmoGPURenderTest";
+        const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+            ignite::test::RenderingAndGITestTag::Name, "IgniteGizmoGPURenderTest");
         std::error_code ec;
-        std::filesystem::remove_all(tempDir, ec);
         std::filesystem::create_directories(tempDir / "Assets", ec);
 
-        ProjectInfo info;
-        info.name = "GizmoGPURenderTest";
-        info.rootDirectory = tempDir;
-        info.filepath = tempDir / "GizmoGPURenderTest.ixproj";
-        Ref<Project> project = Project::Create(info);
+        Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+            ignite::test::RenderingAndGITestTag::Name,
+            ignite::test::RenderingAndGITestTag::GenerateCSharpProject);
         ASSERT_NE(project, nullptr);
 
         AssetManager *assetManager = AssetManager::GetInstance();

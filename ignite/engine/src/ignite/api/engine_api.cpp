@@ -41,6 +41,7 @@
 #include "ignite/graphics/texture.hpp"
 #include "ignite/graphics/thumbnail_generator.hpp"
 #include "ignite/serializer/binary_serializer.hpp"
+#include "ignite/serializer/asset_json_exporter.hpp"
 #include "ignite/net/network_manager.hpp"
 #include "ignite/graphics/shader.hpp"
 #include "ignite/physics/2d/physics_2d_component.hpp"
@@ -4824,6 +4825,43 @@ IGN_API bool Ignite_Asset_Reimport(uint64_t handle)
         return false;
     am->ReloadAssetAsync(ignite::AssetHandle(handle));
     return true;
+}
+
+IGN_API bool Ignite_Asset_ExportToJsonFile(const char *assetPath, const char *outJsonPath)
+{
+    ClearLastError();
+    if (!assetPath || !*assetPath || !outJsonPath || !*outJsonPath)
+    {
+        SetLastError("Asset path and output JSON path are required.");
+        return false;
+    }
+
+    std::string err;
+    if (!ignite::AssetJsonExporter::ExportToJsonFile(assetPath, outJsonPath, &err))
+    {
+        SetLastError(err);
+        return false;
+    }
+    return true;
+}
+
+IGN_API const char *Ignite_Asset_ExportToJsonString(const char *assetPath)
+{
+    ClearLastError();
+    s_JsonResultBuffer.clear();
+    if (!assetPath || !*assetPath)
+    {
+        SetLastError("Asset path is required.");
+        return s_JsonResultBuffer.c_str();
+    }
+
+    std::string err;
+    if (!ignite::AssetJsonExporter::ExportToJson(assetPath, s_JsonResultBuffer, &err))
+    {
+        s_JsonResultBuffer.clear();
+        SetLastError(err);
+    }
+    return s_JsonResultBuffer.c_str();
 }
 
 namespace

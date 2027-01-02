@@ -8,32 +8,17 @@
 #include "ignite/scene/component.hpp"
 #include "ignite/physics/2d/physics_2d.hpp"
 #include "ignite/physics/2d/physics_2d_component.hpp"
+#include "shared_test_project.hpp"
 #include "ignite/core/vfs/vfs.hpp"
 #include "ignite/project/project.hpp"
 
 using namespace ignite;
 
-static Ref<Project> CreateTestProject(const std::string &projectName)
+static Ref<Project> CreateTestProject(const std::string &/*projectName*/)
 {
-    std::filesystem::path testResourcesRoot = vfs::GetExecutableDirectory() / "test-resources";
-    std::filesystem::path projectDir = testResourcesRoot / "temp" / projectName;
-
-    if (std::filesystem::exists(projectDir))
-    {
-        std::filesystem::remove_all(projectDir.string());
-    }
-    std::filesystem::create_directories(projectDir);
-
-    ProjectInfo info;
-    info.name = projectName;
-    info.filepath = projectDir / (projectName + ".ixproj");
-    info.rootDirectory = projectDir;
-    info.assetDirectory = "Assets";
-    info.scriptsDirectory = "Scripts";
-    info.assetRegistryFilepath = "AssetRegistry.ixreg";
-    info.configuration = ProjectConfiguration::Debug;
-
-    return Project::Create(info);
+    return ignite::test::SharedTestProjectManager::EnsureProject(
+        ignite::test::PhysicsAndCCTestTag::Name,
+        ignite::test::PhysicsAndCCTestTag::GenerateCSharpProject);
 }
 
 // ===============================================

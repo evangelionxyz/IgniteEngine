@@ -173,8 +173,8 @@ target_compile_definitions(Ignite.Engine PRIVATE
 target_precompile_headers(Ignite.Engine PRIVATE "${_engine_root}/src/ignite_pch.hpp")
 target_link_libraries(Ignite.Engine PRIVATE
     Ignite.Server Ignite.Physics Ignite.Core IMGUI BOX2D STB JOLT SPDLOG TINYGLTF
-    NRI ZLIB Lua yaml-cpp msdf-atlas-gen msdfgen freetype tracy MochiSharp.Native
-    UmbraShaderCompiler IgniteRmlUi meshoptimizer FastNoise Effekseer
+    NRI ZLIB Lua msdf-atlas-gen msdfgen freetype tracy MochiSharp.Native
+    UmbraShaderCompiler IgniteRmlUi meshoptimizer FastNoise Effekseer bc7enc_rdo
 )
 ignite_configure_native_target(Ignite.Engine)
 ignite_link_external_dependencies(Ignite.Engine)
@@ -209,7 +209,7 @@ function(ignite_add_application target project_root)
     )
     target_link_libraries(${target} PRIVATE
         Ignite.Engine Ignite.Core Ignite.Physics Ignite.Server
-        JOLT BOX2D STB SPDLOG TINYGLTF NRI ZLIB Lua yaml-cpp
+        JOLT BOX2D STB SPDLOG TINYGLTF NRI ZLIB Lua
         msdf-atlas-gen msdfgen freetype tracy MochiSharp.Native
         UmbraShaderCompiler IMGUI IgniteRmlUi meshoptimizer
     )
@@ -272,7 +272,7 @@ if(IGNITE_BUILD_NETWORK)
     add_executable(Ignite.Network ${_network_sources})
     target_link_libraries(Ignite.Network PRIVATE
         Ignite.Engine Ignite.Core Ignite.Physics Ignite.Server
-        JOLT BOX2D STB SPDLOG TINYGLTF NRI ZLIB Lua yaml-cpp
+        JOLT BOX2D STB SPDLOG TINYGLTF NRI ZLIB Lua
         msdf-atlas-gen msdfgen freetype tracy MochiSharp.Native
         UmbraShaderCompiler IMGUI IgniteRmlUi meshoptimizer
     )
@@ -297,16 +297,30 @@ endif()
 
 if(IGNITE_BUILD_TESTS)
     set(_test_root "${PROJECT_SOURCE_DIR}/ignite/test")
+    file(TO_CMAKE_PATH "${CMAKE_SOURCE_DIR}" IGNITE_REPO_ROOT_DIR)
+    set(IGNITE_PROJECTS_DIR "${IGNITE_REPO_ROOT_DIR}/projects")
+    set(IGNITE_TEST_PROJECTS_DIR "${IGNITE_PROJECTS_DIR}/TestProjects")
+    set(IGNITE_EXTERNAL_ASSETS_DIR "${IGNITE_PROJECTS_DIR}/ExternalAssets")
+    set(_test_generated_dir "${CMAKE_BINARY_DIR}/generated/ignite_test")
+    configure_file(
+        "${_test_root}/ignite_test_paths.hpp.in"
+        "${_test_generated_dir}/ignite_test_paths.hpp"
+        @ONLY
+    )
+
     ignite_collect_sources(_test_sources "${_test_root}/src")
     add_executable(Ignite.Test ${_test_sources})
-    target_include_directories(Ignite.Test PRIVATE "${_test_root}/src")
+    target_include_directories(Ignite.Test PRIVATE
+        "${_test_root}/src"
+        "${_test_generated_dir}"
+    )
     target_compile_definitions(Ignite.Test PRIVATE
         VULKAN_HPP_NO_SPACESHIP_OPERATOR JPH_SHARED_LIBRARY JPH_OBJECT_STREAM
         RMLUI_STATIC_LIB RMLUI_SDL_VERSION_MAJOR=3
     )
     target_link_libraries(Ignite.Test PRIVATE
         gtest_main Ignite.Engine Ignite.Server Ignite.Core Ignite.Physics
-        JOLT ZLIB yaml-cpp Lua UmbraShaderCompiler IMGUI BOX2D STB SPDLOG
+        JOLT ZLIB Lua UmbraShaderCompiler IMGUI BOX2D STB SPDLOG
         TINYGLTF NRI msdf-atlas-gen msdfgen freetype tracy MochiSharp.Native
         IgniteRmlUi meshoptimizer
     )

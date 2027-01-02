@@ -15,7 +15,7 @@ static SERIAL_BUFFERS: Mutex<Option<HashMap<u64, Vec<u8>>>> = Mutex::new(None);
 static NEXT_SERIAL_HANDLE: Mutex<u64> = Mutex::new(1);
 
 #[unsafe(no_mangle)]
-pub extern "C" fn Ignite_Rust_Serialize_Metadata_Yaml(
+pub extern "C" fn Ignite_Rust_Serialize_Metadata_Json(
     handle: u64,
     path_ptr: *const c_char,
     asset_type: AssetType,
@@ -31,9 +31,9 @@ pub extern "C" fn Ignite_Rust_Serialize_Metadata_Yaml(
             Err(_) => return IgniteResult::ErrInvalidParam,
         };
         let meta = AssetMetaData::new(path_str, asset_type);
-        match serial::serialize_yaml(&meta) {
-            Ok(yaml_str) => {
-                let bytes = yaml_str.as_bytes();
+        match serial::serialize_json_pretty(&meta) {
+            Ok(json_str) => {
+                let bytes = json_str.as_bytes();
                 let copy_len = bytes.len().min(max_len - 1);
                 std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, out_buf, copy_len);
                 *out_buf.add(copy_len) = 0; // null-terminate
@@ -45,21 +45,21 @@ pub extern "C" fn Ignite_Rust_Serialize_Metadata_Yaml(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn Ignite_Rust_Deserialize_Metadata_Yaml(
-    yaml_str_ptr: *const c_char,
+pub extern "C" fn Ignite_Rust_Deserialize_Metadata_Json(
+    json_str_ptr: *const c_char,
     out_path_buf: *mut c_char,
     max_len: usize,
     out_type: *mut AssetType,
 ) -> IgniteResult {
-    if yaml_str_ptr.is_null() || out_path_buf.is_null() || out_type.is_null() || max_len == 0 {
+    if json_str_ptr.is_null() || out_path_buf.is_null() || out_type.is_null() || max_len == 0 {
         return IgniteResult::ErrNullPointer;
     }
     unsafe {
-        let yaml_str = match CStr::from_ptr(yaml_str_ptr).to_str() {
+        let json_str = match CStr::from_ptr(json_str_ptr).to_str() {
             Ok(s) => s,
             Err(_) => return IgniteResult::ErrInvalidParam,
         };
-        match serial::deserialize_yaml::<AssetMetaData>(yaml_str) {
+        match serial::deserialize_json::<AssetMetaData>(json_str) {
             Ok(meta) => {
                 *out_type = meta.asset_type;
                 let bytes = meta.filepath.as_bytes();

@@ -1,0 +1,460 @@
+{
+    "Scene": {
+        "Version": 4096,
+        "Entities": [
+            {
+                "ID": 13092742992866370037,
+                "Name": "Floor",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 0,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        -0.20000000298023224,
+                        -1.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        2.5,
+                        0.20000000298023224,
+                        7.0
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        -0.20000000298023224,
+                        -1.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        2.5,
+                        0.20000000298023224,
+                        7.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600015
+                }
+            },
+            {
+                "ID": 16493292677198678040,
+                "Name": "CorridorRoof",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 1,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        3.799999952316284,
+                        -4.5
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        2.5,
+                        0.20000000298023224,
+                        4.0
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        3.799999952316284,
+                        -4.5
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        2.5,
+                        0.20000000298023224,
+                        4.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600016
+                }
+            },
+            {
+                "ID": 11473794389472531408,
+                "Name": "LeftWall",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 2,
+                "Transform": {
+                    "WorldTranslation": [
+                        -2.700000047683716,
+                        1.7999999523162842,
+                        -1.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        0.20000000298023224,
+                        2.0,
+                        7.0
+                    ],
+                    "LocalTranslation": [
+                        -2.700000047683716,
+                        1.7999999523162842,
+                        -1.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        0.20000000298023224,
+                        2.0,
+                        7.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600017
+                }
+            },
+            {
+                "ID": 15813956454762825458,
+                "Name": "RightWall",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 3,
+                "Transform": {
+                    "WorldTranslation": [
+                        2.700000047683716,
+                        1.7999999523162842,
+                        -1.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        0.20000000298023224,
+                        2.0,
+                        7.0
+                    ],
+                    "LocalTranslation": [
+                        2.700000047683716,
+                        1.7999999523162842,
+                        -1.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        0.20000000298023224,
+                        2.0,
+                        7.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600018
+                }
+            },
+            {
+                "ID": 18253370874398975899,
+                "Name": "CorridorEndWall",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 4,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        1.7999999523162842,
+                        -8.199999809265137
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        2.700000047683716,
+                        2.0,
+                        0.20000000298023224
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        1.7999999523162842,
+                        -8.199999809265137
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        2.700000047683716,
+                        2.0,
+                        0.20000000298023224
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600019
+                }
+            },
+            {
+                "ID": 12435801567934056321,
+                "Name": "AtriumBackWall",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 5,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        1.7999999523162842,
+                        5.800000190734863
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        2.700000047683716,
+                        2.0,
+                        0.20000000298023224
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        1.7999999523162842,
+                        5.800000190734863
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        2.700000047683716,
+                        2.0,
+                        0.20000000298023224
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600020
+                }
+            },
+            {
+                "ID": 10548540716561725418,
+                "Name": "AtriumSun",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 6,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "WorldRotation": [
+                        -0.843391478061676,
+                        0.0,
+                        0.0,
+                        0.5372995734214783
+                    ],
+                    "WorldScale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "LocalRotation": [
+                        -0.843391478061676,
+                        0.0,
+                        0.0,
+                        0.5372995734214783
+                    ],
+                    "LocalScale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "DirectionalLight": {
+                    "Color": [
+                        1.0,
+                        0.9399999976158142,
+                        0.8199999928474426,
+                        1.0
+                    ],
+                    "Intensity": 6.0,
+                    "AngularRadius": 45.0,
+                    "ShadowStrength": 1.0,
+                    "ShadowMinBias": 0.00019999999494757503,
+                    "ShadowMaxBias": 0.0020000000949949026,
+                    "PCFRadius": 1.5,
+                    "ShadowDistance": 200.0,
+                    "ShadowResolution": 2,
+                    "CascadeShadow": true,
+                    "SoftShadows": true,
+                    "BakeIndirect": true
+                }
+            },
+            {
+                "ID": 4324639729124046385,
+                "Name": "AtriumVolume",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 7,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        1.7999999523162842,
+                        -1.5
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        1.7999999523162842,
+                        -1.5
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "IrradianceVolume": {
+                    "Extents": [
+                        1.600000023841858,
+                        1.2000000476837158,
+                        5.5
+                    ],
+                    "Spacing": 1.5,
+                    "Bounces": 3,
+                    "CaptureResolution": 32,
+                    "SHOrder": 2,
+                    "RuntimeMode": 2,
+                    "SkyVisibilitySplit": false,
+                    "NormalBias": 0.25,
+                    "ViewBias": 0.10000000149011612,
+                    "EdgeFade": 1.0,
+                    "Intensity": 1.0,
+                    "Priority": 0,
+                    "DynamicRelight": false,
+                    "RelightProbesPerFrame": 4,
+                    "RelightHysteresis": 0.9200000166893005,
+                    "BakedAsset": 0,
+                    "BakedAssetPath": "",
+                    "BakeHash": 4620134696277776812
+                }
+            }
+        ]
+    }
+}

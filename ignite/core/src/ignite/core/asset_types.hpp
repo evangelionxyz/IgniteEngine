@@ -172,6 +172,7 @@ namespace ignite
         { ".ixso", AssetType::ScriptableObject },
 
         // Textures
+        { ".ixtex", AssetType::Texture },
         { ".jpg", AssetType::Texture },
         { ".png", AssetType::Texture },
         { ".jpeg", AssetType::Texture },
@@ -246,6 +247,8 @@ namespace ignite
             case AssetType::StaticMesh: return ".mesh";
             case AssetType::SkeletalMesh: return ".skmesh";
             case AssetType::ScriptableObject: return ".ixso";
+            case AssetType::Texture: return ".ixtex";
+            case AssetType::TextureCube: return ".ixtex";
             case AssetType::Skeleton: return ".ixskel";
             case AssetType::SkeletalAnimation: return ".ixanim";
             case AssetType::BlendSpace: return ".bsp";

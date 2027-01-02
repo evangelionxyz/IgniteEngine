@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+#include "test_paths.hpp"
 #include <gtest/gtest.h>
 
 #include "ignite/ai/nav_mesh.hpp"
@@ -468,12 +469,10 @@ TEST(TacticalAnim, UpperBodyMaskedMontageBlendsOverBlendSpaceWithShortestPathQua
 //   Ignite.Test.exe --gtest_also_run_disabled_tests --gtest_filter=TacticalGymBuilder.DISABLED_BuildTacticalBotGymAssetsAndScene
 TEST(TacticalGymBuilder, DISABLED_BuildTacticalBotGymAssetsAndScene)
 {
-    const std::filesystem::path helloProjPath = "D:/Dev/IgniteProjects/Hello/Hello.ixproj";
-    const std::filesystem::path extAssets = "D:/Dev/IgniteProjects/ExternalAssets";
-    if (!std::filesystem::exists(helloProjPath) || !std::filesystem::exists(extAssets))
-    {
-        GTEST_SKIP() << "Hello project or ExternalAssets missing.";
-    }
+    const std::filesystem::path helloProjPath = ignite::test::StarterProjectDir("Hello") / "Hello.ixproj";
+    const std::filesystem::path extAssets = ignite::test::ExternalAssetsDir();
+    IGNITE_REQUIRE_TEST_PATH(helloProjPath);
+    IGNITE_REQUIRE_TEST_PATH(extAssets);
 
     Ref<Project> project = Project::Open(helloProjPath);
     ASSERT_NE(project, nullptr);

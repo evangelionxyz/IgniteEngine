@@ -5,58 +5,53 @@
 #include "locomotion.hpp"
 
 #include "ignite/core/logger.hpp"
-
-#pragma warning(push)
-#pragma warning(disable : 4275 4251)
-#include <yaml-cpp/yaml.h>
-#pragma warning(pop)
+#include "ignite/serializer/serializer.hpp"
 
 namespace ignite
 {
     bool LocomotionController::Serialize(const std::filesystem::path &filepath)
     {
-        YAML::Emitter out;
-        out << YAML::BeginMap;
-        out << YAML::Key << "LocomotionController" << YAML::Value << YAML::BeginMap;
-        out << YAML::Key << "Name" << YAML::Value << name;
-        out << YAML::Key << "SkeletonHandle" << YAML::Value << static_cast<uint64_t>(skeletonHandle);
-        out << YAML::Key << "DefaultState" << YAML::Value << defaultState;
-        out << YAML::Key << "States" << YAML::Value << YAML::BeginSeq;
+        Serializer sr(filepath);
+        sr.BeginMap();
+        sr.BeginMap("LocomotionController");
+        sr.AddKeyValue("Name", name);
+        sr.AddKeyValue("SkeletonHandle", static_cast<uint64_t>(skeletonHandle));
+        sr.AddKeyValue("DefaultState", defaultState);
+        sr.BeginSequence("States");
 
         for (const LocomotionState &state : states)
         {
-            out << YAML::BeginMap;
-            out << YAML::Key << "Name" << YAML::Value << state.name;
-            out << YAML::Key << "UseBlendSpace" << YAML::Value << state.useBlendSpace;
-            out << YAML::Key << "AssetHandle" << YAML::Value << static_cast<uint64_t>(state.assetHandle);
-            out << YAML::EndMap;
+            sr.BeginMap();
+            sr.AddKeyValue("Name", state.name);
+            sr.AddKeyValue("UseBlendSpace", state.useBlendSpace);
+            sr.AddKeyValue("AssetHandle", static_cast<uint64_t>(state.assetHandle));
+            sr.EndMap();
         }
 
-        out << YAML::EndSeq;
-        out << YAML::EndMap;
-        out << YAML::EndMap;
+        sr.EndSequence();
+        sr.EndMap();
+        sr.EndMap();
 
-        std::ofstream file(filepath);
-        if (!file.is_open())
+        if (filepath.has_parent_path())
         {
-            LOG_ERROR("[LocomotionController] Failed to open file for writing: {}", filepath.string());
-            return false;
+            std::error_code ec;
+            std::filesystem::create_directories(filepath.parent_path(), ec);
         }
 
-        file << out.c_str();
+        sr.Serialize();
         SetDirtyFlag(false);
         return true;
     }
 
     Ref<LocomotionController> LocomotionController::Deserialize(const std::filesystem::path &filepath)
     {
-        if (!std::filesystem::exists(filepath))
+        const JsonNode root = Serializer::Deserialize(filepath);
+        if (!root)
         {
             return nullptr;
         }
 
-        YAML::Node root = YAML::LoadFile(filepath.string());
-        YAML::Node node = root["LocomotionController"];
+        const JsonNode node = root["LocomotionController"];
         if (!node)
         {
             return nullptr;
@@ -67,9 +62,9 @@ namespace ignite
         if (auto n = node["SkeletonHandle"]) controller->skeletonHandle = AssetHandle(n.as<uint64_t>());
         if (auto n = node["DefaultState"]) controller->defaultState = n.as<std::string>();
 
-        if (YAML::Node statesNode = node["States"]; statesNode && statesNode.IsSequence())
+        if (const JsonNode statesNode = node["States"]; statesNode && statesNode.IsSequence())
         {
-            for (const auto &stateNode : statesNode)
+            for (const JsonNode &stateNode : statesNode)
             {
                 LocomotionState state;
                 if (auto n = stateNode["Name"]) state.name = n.as<std::string>();

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+#include "shared_test_project.hpp"
 #include <gtest/gtest.h>
 
 #include "ignite/asset/asset_manager.hpp"
@@ -326,16 +327,14 @@ TEST(SCGIGPUPipelineTests, CardCaptureGlobalSDFAndDebugViews)
         GTEST_SKIP() << "No active GPU device available";
     }
 
-    const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteSCGIGPUPipelineTest";
+    const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+        ignite::test::RenderingAndGITestTag::Name, "IgniteSCGIGPUPipelineTest");
     std::error_code ec;
-    std::filesystem::remove_all(tempDir, ec);
     std::filesystem::create_directories(tempDir / "Assets", ec);
 
-    ignite::ProjectInfo info;
-    info.name = "SCGIGPUPipelineTest";
-    info.rootDirectory = tempDir;
-    info.filepath = tempDir / "SCGIGPUPipelineTest.ixproj";
-    Ref<ignite::Project> project = ignite::Project::Create(info);
+    Ref<ignite::Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+        ignite::test::RenderingAndGITestTag::Name,
+        ignite::test::RenderingAndGITestTag::GenerateCSharpProject);
     ASSERT_NE(project, nullptr);
 
     ignite::AssetManager *assetManager = ignite::AssetManager::GetInstance();
@@ -836,16 +835,14 @@ TEST(SCGIGPUPipelineTests, NonZeroBounceRadiancePointLightAndSun)
         GTEST_SKIP() << "No active GPU device available";
     }
 
-    const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteSCGIRadianceReadbackTest";
+    const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+        ignite::test::RenderingAndGITestTag::Name, "IgniteSCGIRadianceReadbackTest");
     std::error_code ec;
-    std::filesystem::remove_all(tempDir, ec);
     std::filesystem::create_directories(tempDir / "Assets", ec);
 
-    ignite::ProjectInfo info;
-    info.name = "SCGIRadianceReadbackTest";
-    info.rootDirectory = tempDir;
-    info.filepath = tempDir / "SCGIRadianceReadbackTest.ixproj";
-    Ref<ignite::Project> project = ignite::Project::Create(info);
+    Ref<ignite::Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+        ignite::test::RenderingAndGITestTag::Name,
+        ignite::test::RenderingAndGITestTag::GenerateCSharpProject);
     ASSERT_NE(project, nullptr);
 
     ignite::AssetManager *assetManager = ignite::AssetManager::GetInstance();
@@ -1168,8 +1165,8 @@ TEST(SCGIGPUPipelineTests, RealSCGITestSceneAndDebugReadback)
         GTEST_SKIP() << "No active GPU device available";
     }
 
-    const std::filesystem::path projPath = "D:/Dev/IgniteProjects/Hello/Hello.ixproj";
-    const std::filesystem::path scenePath = "D:/Dev/IgniteProjects/Hello/Assets/Scenes/SCGI_Test.ixscene";
+    const std::filesystem::path projPath = ignite::test::StarterProjectDir("Hello") / "Hello.ixproj";
+    const std::filesystem::path scenePath = ignite::test::StarterProjectDir("Hello") / "Assets/Scenes/SCGI_Test.ixscene";
     std::error_code ec;
     if (!std::filesystem::exists(projPath, ec) || !std::filesystem::exists(scenePath, ec))
     {
@@ -1218,7 +1215,7 @@ TEST(SCGIGPUPipelineTests, RealSCGITestSceneAndDebugReadback)
 
     Ref<ignite::SceneRenderer> sceneRenderer = CreateRef<ignite::SceneRenderer>();
     sceneRenderer->SetActiveScene(scene);
-    // Match D:\Dev\IgniteProjects\Hello\GameSettings.ign
+    // Match StarterProjects/Hello/GameSettings.ign
     auto &rs = sceneRenderer->sceneRenderSettings;
     rs.giBackend = ignite::GIBackend::SurfaceCacheGI;
     rs.sampleMethod = ignite::SampleMethod::TAA;
@@ -1616,8 +1613,8 @@ TEST(SCGIGPUPipelineTests, RealSponzaDefaultSceneReadback)
         GTEST_SKIP() << "No active GPU device available";
     }
 
-    const std::filesystem::path projPath = "D:/Dev/IgniteProjects/Hello/Hello.ixproj";
-    const std::filesystem::path scenePath = "D:/Dev/IgniteProjects/Hello/Assets/Scenes/Default.ixscene";
+    const std::filesystem::path projPath = ignite::test::StarterProjectDir("Hello") / "Hello.ixproj";
+    const std::filesystem::path scenePath = ignite::test::StarterProjectDir("Hello") / "Assets/Scenes/Default.ixscene";
     std::error_code ec;
     if (!std::filesystem::exists(projPath, ec) || !std::filesystem::exists(scenePath, ec))
     {
@@ -2081,8 +2078,8 @@ TEST(SCGIGPUPipelineTests, SponzaCameraMoveAndLightToggle)
         GTEST_SKIP() << "No active GPU device available";
     }
 
-    const std::filesystem::path projPath = "D:/Dev/IgniteProjects/Hello/Hello.ixproj";
-    const std::filesystem::path scenePath = "D:/Dev/IgniteProjects/Hello/Assets/Scenes/Default.ixscene";
+    const std::filesystem::path projPath = ignite::test::StarterProjectDir("Hello") / "Hello.ixproj";
+    const std::filesystem::path scenePath = ignite::test::StarterProjectDir("Hello") / "Assets/Scenes/Default.ixscene";
     std::error_code ec;
     if (!std::filesystem::exists(projPath, ec) || !std::filesystem::exists(scenePath, ec))
     {
@@ -2620,8 +2617,8 @@ TEST(SCGIGPUPipelineTests, SponzaMaskedPolesAndBackCorridorSmoothness)
         GTEST_SKIP() << "No active GPU device available";
     }
 
-    const std::filesystem::path projPath = "D:/Dev/IgniteProjects/Hello/Hello.ixproj";
-    const std::filesystem::path scenePath = "D:/Dev/IgniteProjects/Hello/Assets/Scenes/Default.ixscene";
+    const std::filesystem::path projPath = ignite::test::StarterProjectDir("Hello") / "Hello.ixproj";
+    const std::filesystem::path scenePath = ignite::test::StarterProjectDir("Hello") / "Assets/Scenes/Default.ixscene";
     std::error_code ec;
     if (!std::filesystem::exists(projPath, ec) || !std::filesystem::exists(scenePath, ec))
     {

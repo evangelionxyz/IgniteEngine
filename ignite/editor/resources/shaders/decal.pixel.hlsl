@@ -35,7 +35,7 @@ float3 DecodeOctNormal(float2 e)
     float2 f = e * 2.0f - 1.0f;
     float3 n = float3(f.x, f.y, 1.0f - abs(f.x) - abs(f.y));
     float t = saturate(-n.z);
-    n.xy += (n.xy >= 0.0f) ? -t : t;
+    n.xy += select(n.xy >= 0.0f, -t : t);
     return normalize(n);
 }
 

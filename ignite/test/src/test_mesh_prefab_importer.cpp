@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include "shared_test_project.hpp"
 #include "ignite/asset/asset.hpp"
 #include "ignite/asset/asset_importer.hpp"
 #include "ignite/asset/asset_manager.hpp"
@@ -32,33 +33,18 @@ using namespace ignite;
 
 namespace
 {
-    const std::filesystem::path kModelsRoot = "E:/3D Models";
+    const std::filesystem::path kModelsRoot = ignite::test::ExternalAssetsDir() / "3D Models";
     const std::filesystem::path kFoxGlb = kModelsRoot / "glTF-Sample-Models/2.0/Fox/glTF-Binary/Fox.glb";
     const std::filesystem::path kMilkTruckGlb = kModelsRoot / "glTF-Sample-Models/2.0/CesiumMilkTruck/glTF-Binary/CesiumMilkTruck.glb";
     const std::filesystem::path kChestFbx = kModelsRoot / "KayKit_Dungeon_Pack/Assets/fbx/chest.fbx";
 
     Ref<Project> CreateTempProject(const std::string &name, std::filesystem::path &outDir)
     {
-        const std::filesystem::path testResourcesRoot = vfs::GetExecutableDirectory() / "test-resources";
-        outDir = testResourcesRoot / "temp" / name;
-
-        std::error_code ec;
-        if (std::filesystem::exists(outDir, ec))
-        {
-            std::filesystem::remove_all(outDir, ec);
-        }
-        std::filesystem::create_directories(outDir, ec);
-
-        ProjectInfo info{};
-        info.name = name;
-        info.filepath = outDir / (name + ".ixproj");
-        info.rootDirectory = outDir;
-        info.assetDirectory = "Assets";
-        info.scriptsDirectory = "Scripts";
-        info.assetRegistryFilepath = "AssetRegistry.ixreg";
-        info.configuration = ProjectConfiguration::Debug;
-
-        Ref<Project> project = Project::Create(info);
+        Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+            ignite::test::AssetAndSceneTestTag::Name,
+            ignite::test::AssetAndSceneTestTag::GenerateCSharpProject);
+        outDir = ignite::test::SharedTestProjectManager::GetSubdir(
+            ignite::test::AssetAndSceneTestTag::Name, name, true);
         if (project)
         {
             Project::SetActive(project);
@@ -113,10 +99,9 @@ namespace
 
 TEST(MeshPrefabImporter, InspectFileReportsRealSubmeshNamesAndAnimations)
 {
-    if (!std::filesystem::exists(kFoxGlb) || !std::filesystem::exists(kMilkTruckGlb) || !std::filesystem::exists(kChestFbx))
-    {
-        GTEST_SKIP() << "E:/3D Models sample assets not present.";
-    }
+    IGNITE_REQUIRE_TEST_PATH(kFoxGlb);
+    IGNITE_REQUIRE_TEST_PATH(kMilkTruckGlb);
+    IGNITE_REQUIRE_TEST_PATH(kChestFbx);
 
     AssetManager *am = AssetManager::GetInstance();
     ASSERT_NE(am, nullptr);

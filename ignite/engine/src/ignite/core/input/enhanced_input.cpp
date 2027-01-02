@@ -7,16 +7,12 @@
 #include "ignite/asset/asset_manager.hpp"
 #include "ignite/graphics/ui/ui_data_model.hpp"
 #include "ignite/core/logger.hpp"
+#include "ignite/serializer/serializer.hpp"
 
 #include <SDL3/SDL.h>
-#pragma warning(push)
-#pragma warning(disable : 4275 4251)
-#include <yaml-cpp/yaml.h>
-#pragma warning(pop)
 
 #include <algorithm>
 #include <cmath>
-#include <fstream>
 
 namespace ignite
 {
@@ -27,32 +23,32 @@ namespace ignite
             return (static_cast<uint64_t>(type) << 32) | static_cast<uint64_t>(code);
         }
 
-        void EmitModifiers(YAML::Emitter &out, const std::vector<InputModifierDesc> &modifiers)
+        void EmitModifiers(Serializer &sr, const std::vector<InputModifierDesc> &modifiers)
         {
-            out << YAML::Key << "Modifiers" << YAML::Value << YAML::BeginSeq;
+            sr.BeginSequence("Modifiers");
             for (const auto &m : modifiers)
             {
-                out << YAML::BeginMap;
-                out << YAML::Key << "Type" << YAML::Value << static_cast<int>(m.type);
-                out << YAML::Key << "RadialDeadZone" << YAML::Value << m.radialDeadZone;
-                out << YAML::Key << "LowerThreshold" << YAML::Value << m.lowerThreshold;
-                out << YAML::Key << "UpperThreshold" << YAML::Value << m.upperThreshold;
-                out << YAML::Key << "NegateX" << YAML::Value << m.negateX;
-                out << YAML::Key << "NegateY" << YAML::Value << m.negateY;
-                out << YAML::Key << "ScaleX" << YAML::Value << m.scaleX;
-                out << YAML::Key << "ScaleY" << YAML::Value << m.scaleY;
-                out << YAML::Key << "Exponent" << YAML::Value << m.exponent;
-                out << YAML::Key << "SmoothSpeed" << YAML::Value << m.smoothSpeed;
-                out << YAML::EndMap;
+                sr.BeginMap();
+                sr.AddKeyValue("Type", static_cast<int>(m.type));
+                sr.AddKeyValue("RadialDeadZone", m.radialDeadZone);
+                sr.AddKeyValue("LowerThreshold", m.lowerThreshold);
+                sr.AddKeyValue("UpperThreshold", m.upperThreshold);
+                sr.AddKeyValue("NegateX", m.negateX);
+                sr.AddKeyValue("NegateY", m.negateY);
+                sr.AddKeyValue("ScaleX", m.scaleX);
+                sr.AddKeyValue("ScaleY", m.scaleY);
+                sr.AddKeyValue("Exponent", m.exponent);
+                sr.AddKeyValue("SmoothSpeed", m.smoothSpeed);
+                sr.EndMap();
             }
-            out << YAML::EndSeq;
+            sr.EndSequence();
         }
 
-        void ParseModifiers(const YAML::Node &node, std::vector<InputModifierDesc> &out)
+        void ParseModifiers(const JsonNode &node, std::vector<InputModifierDesc> &out)
         {
             if (!node || !node.IsSequence()) return;
             out.reserve(node.size());
-            for (const auto &mn : node)
+            for (const JsonNode &mn : node)
             {
                 InputModifierDesc m;
                 if (auto n = mn["Type"]) m.type = static_cast<InputModifierType>(n.as<int>());
@@ -69,29 +65,29 @@ namespace ignite
             }
         }
 
-        void EmitTriggers(YAML::Emitter &out, const std::vector<InputTriggerDesc> &triggers)
+        void EmitTriggers(Serializer &sr, const std::vector<InputTriggerDesc> &triggers)
         {
-            out << YAML::Key << "Triggers" << YAML::Value << YAML::BeginSeq;
+            sr.BeginSequence("Triggers");
             for (const auto &t : triggers)
             {
-                out << YAML::BeginMap;
-                out << YAML::Key << "Type" << YAML::Value << static_cast<int>(t.type);
-                out << YAML::Key << "Threshold" << YAML::Value << t.threshold;
-                out << YAML::Key << "HoldTime" << YAML::Value << t.holdTime;
-                out << YAML::Key << "IsOneShot" << YAML::Value << t.isOneShot;
-                out << YAML::Key << "MaxTapTime" << YAML::Value << t.maxTapTime;
-                out << YAML::Key << "MaxGapTime" << YAML::Value << t.maxGapTime;
-                out << YAML::Key << "ChordActionName" << YAML::Value << t.chordActionName;
-                out << YAML::EndMap;
+                sr.BeginMap();
+                sr.AddKeyValue("Type", static_cast<int>(t.type));
+                sr.AddKeyValue("Threshold", t.threshold);
+                sr.AddKeyValue("HoldTime", t.holdTime);
+                sr.AddKeyValue("IsOneShot", t.isOneShot);
+                sr.AddKeyValue("MaxTapTime", t.maxTapTime);
+                sr.AddKeyValue("MaxGapTime", t.maxGapTime);
+                sr.AddKeyValue("ChordActionName", t.chordActionName);
+                sr.EndMap();
             }
-            out << YAML::EndSeq;
+            sr.EndSequence();
         }
 
-        void ParseTriggers(const YAML::Node &node, std::vector<InputTriggerDesc> &out)
+        void ParseTriggers(const JsonNode &node, std::vector<InputTriggerDesc> &out)
         {
             if (!node || !node.IsSequence()) return;
             out.reserve(node.size());
-            for (const auto &tn : node)
+            for (const JsonNode &tn : node)
             {
                 InputTriggerDesc t;
                 if (auto n = tn["Type"]) t.type = static_cast<InputTriggerType>(n.as<int>());
@@ -172,53 +168,45 @@ namespace ignite
 
     bool InputAction::Serialize(const std::filesystem::path &filepath)
     {
-        YAML::Emitter out;
-        out << YAML::BeginMap;
-        out << YAML::Key << "InputAction" << YAML::Value << YAML::BeginMap;
-        out << YAML::Key << "Version" << YAML::Value << 1;
-        out << YAML::Key << "Name" << YAML::Value << name;
-        out << YAML::Key << "ValueType" << YAML::Value << static_cast<int>(valueType);
-        out << YAML::Key << "ConsumeInput" << YAML::Value << consumeInput;
-        EmitModifiers(out, defaultModifiers);
-        EmitTriggers(out, defaultTriggers);
-        out << YAML::EndMap;
-        out << YAML::EndMap;
+        Serializer sr(filepath);
+        sr.BeginMap();
+        sr.BeginMap("InputAction");
+        sr.AddKeyValue("Version", 1);
+        sr.AddKeyValue("Name", name);
+        sr.AddKeyValue("ValueType", static_cast<int>(valueType));
+        sr.AddKeyValue("ConsumeInput", consumeInput);
+        EmitModifiers(sr, defaultModifiers);
+        EmitTriggers(sr, defaultTriggers);
+        sr.EndMap();
+        sr.EndMap();
 
-        std::ofstream f(filepath);
-        if (!f.is_open())
+        if (filepath.has_parent_path())
         {
-            LOG_ERROR("[InputAction] Failed to write {}", filepath.generic_string());
-            return false;
+            std::error_code ec;
+            std::filesystem::create_directories(filepath.parent_path(), ec);
         }
-        f << out.c_str();
+
+        sr.Serialize();
         SetDirtyFlag(false);
         return true;
     }
 
     Ref<InputAction> InputAction::Deserialize(const std::filesystem::path &filepath)
     {
-        if (!std::filesystem::exists(filepath))
+        const JsonNode root = Serializer::Deserialize(filepath);
+        if (!root)
             return nullptr;
-        try
-        {
-            YAML::Node root = YAML::LoadFile(filepath.string());
-            YAML::Node node = root["InputAction"];
-            if (!node) return nullptr;
-            auto a = CreateRef<InputAction>();
-            if (auto n = node["Name"]) a->name = n.as<std::string>();
-            if (auto n = node["ValueType"]) a->valueType = static_cast<InputValueType>(n.as<int>());
-            if (auto n = node["ConsumeInput"]) a->consumeInput = n.as<bool>();
-            ParseModifiers(node["Modifiers"], a->defaultModifiers);
-            ParseTriggers(node["Triggers"], a->defaultTriggers);
-            a->SetDirtyFlag(false);
-            a->SetReadyFlag(true);
-            return a;
-        }
-        catch (const YAML::Exception &e)
-        {
-            LOG_ERROR("[InputAction] YAML error in {}: {}", filepath.generic_string(), e.what());
-            return nullptr;
-        }
+        const JsonNode node = root["InputAction"];
+        if (!node) return nullptr;
+        auto a = CreateRef<InputAction>();
+        if (auto n = node["Name"]) a->name = n.as<std::string>();
+        if (auto n = node["ValueType"]) a->valueType = static_cast<InputValueType>(n.as<int>());
+        if (auto n = node["ConsumeInput"]) a->consumeInput = n.as<bool>();
+        ParseModifiers(node["Modifiers"], a->defaultModifiers);
+        ParseTriggers(node["Triggers"], a->defaultTriggers);
+        a->SetDirtyFlag(false);
+        a->SetReadyFlag(true);
+        return a;
     }
 
     // -------------------------------------------------------------------------
@@ -234,73 +222,65 @@ namespace ignite
 
     bool InputMappingContext::Serialize(const std::filesystem::path &filepath)
     {
-        YAML::Emitter out;
-        out << YAML::BeginMap;
-        out << YAML::Key << "InputMappingContext" << YAML::Value << YAML::BeginMap;
-        out << YAML::Key << "Version" << YAML::Value << 1;
-        out << YAML::Key << "Name" << YAML::Value << name;
-        out << YAML::Key << "Bindings" << YAML::Value << YAML::BeginSeq;
+        Serializer sr(filepath);
+        sr.BeginMap();
+        sr.BeginMap("InputMappingContext");
+        sr.AddKeyValue("Version", 1);
+        sr.AddKeyValue("Name", name);
+        sr.BeginSequence("Bindings");
         for (const auto &b : bindings)
         {
-            out << YAML::BeginMap;
-            out << YAML::Key << "ActionHandle" << YAML::Value << static_cast<uint64_t>(b.actionHandle);
-            out << YAML::Key << "ActionName" << YAML::Value << b.actionName;
-            out << YAML::Key << "SourceType" << YAML::Value << static_cast<int>(b.sourceType);
-            out << YAML::Key << "SourceCode" << YAML::Value << b.sourceCode;
-            EmitModifiers(out, b.modifiers);
-            EmitTriggers(out, b.triggers);
-            out << YAML::EndMap;
+            sr.BeginMap();
+            sr.AddKeyValue("ActionHandle", static_cast<uint64_t>(b.actionHandle));
+            sr.AddKeyValue("ActionName", b.actionName);
+            sr.AddKeyValue("SourceType", static_cast<int>(b.sourceType));
+            sr.AddKeyValue("SourceCode", b.sourceCode);
+            EmitModifiers(sr, b.modifiers);
+            EmitTriggers(sr, b.triggers);
+            sr.EndMap();
         }
-        out << YAML::EndSeq;
-        out << YAML::EndMap;
-        out << YAML::EndMap;
+        sr.EndSequence();
+        sr.EndMap();
+        sr.EndMap();
 
-        std::ofstream f(filepath);
-        if (!f.is_open())
+        if (filepath.has_parent_path())
         {
-            LOG_ERROR("[InputMappingContext] Failed to write {}", filepath.generic_string());
-            return false;
+            std::error_code ec;
+            std::filesystem::create_directories(filepath.parent_path(), ec);
         }
-        f << out.c_str();
+
+        sr.Serialize();
         SetDirtyFlag(false);
         return true;
     }
 
     Ref<InputMappingContext> InputMappingContext::Deserialize(const std::filesystem::path &filepath)
     {
-        if (!std::filesystem::exists(filepath))
+        const JsonNode root = Serializer::Deserialize(filepath);
+        if (!root)
             return nullptr;
-        try
+        const JsonNode node = root["InputMappingContext"];
+        if (!node) return nullptr;
+        auto c = CreateRef<InputMappingContext>();
+        if (auto n = node["Name"]) c->name = n.as<std::string>();
+        if (const JsonNode bn = node["Bindings"]; bn && bn.IsSequence())
         {
-            YAML::Node root = YAML::LoadFile(filepath.string());
-            YAML::Node node = root["InputMappingContext"];
-            if (!node) return nullptr;
-            auto c = CreateRef<InputMappingContext>();
-            if (auto n = node["Name"]) c->name = n.as<std::string>();
-            if (auto bn = node["Bindings"]; bn && bn.IsSequence())
+            c->bindings.reserve(bn.size());
+            for (const JsonNode &item : bn)
             {
-                c->bindings.reserve(bn.size());
-                for (const auto &item : bn)
-                {
-                    EnhancedInputBinding b;
-                    if (auto n = item["ActionHandle"]) b.actionHandle = AssetHandle(n.as<uint64_t>());
-                    if (auto n = item["ActionName"]) b.actionName = n.as<std::string>();
-                    if (auto n = item["SourceType"]) b.sourceType = static_cast<InputPhysicalSourceType>(n.as<int>());
-                    if (auto n = item["SourceCode"]) b.sourceCode = n.as<uint32_t>();
-                    ParseModifiers(item["Modifiers"], b.modifiers);
-                    ParseTriggers(item["Triggers"], b.triggers);
-                    c->bindings.push_back(std::move(b));
-                }
+                EnhancedInputBinding b;
+                if (auto n = item["ActionHandle"]) b.actionHandle = AssetHandle(n.as<uint64_t>());
+                if (auto n = item["ActionName"]) b.actionName = n.as<std::string>();
+                if (auto n = item["SourceType"]) b.sourceType = static_cast<InputPhysicalSourceType>(n.as<int>());
+                if (auto n = item["SourceCode"]) b.sourceCode = n.as<uint32_t>();
+                ParseModifiers(item["Modifiers"], b.modifiers);
+                ParseTriggers(item["Triggers"], b.triggers);
+                c->bindings.push_back(std::move(b));
             }
-            c->SetDirtyFlag(false);
-            c->SetReadyFlag(true);
-            return c;
         }
-        catch (const YAML::Exception &e)
-        {
-            LOG_ERROR("[InputMappingContext] YAML error in {}: {}", filepath.generic_string(), e.what());
-            return nullptr;
-        }
+        c->SetDirtyFlag(false);
+        c->SetReadyFlag(true);
+        return c;
     }
 
     // -------------------------------------------------------------------------
@@ -783,53 +763,47 @@ namespace ignite
 
     bool EnhancedInputSubsystem::SaveUserOverrides(const std::filesystem::path &filepath) const
     {
-        YAML::Emitter out;
-        out << YAML::BeginMap;
-        out << YAML::Key << "UserInputOverrides" << YAML::Value << YAML::BeginSeq;
+        Serializer sr(filepath);
+        sr.BeginMap();
+        sr.BeginSequence("UserInputOverrides");
         for (const auto &[k, v] : m_UserOverrides)
         {
-            out << YAML::BeginMap;
-            out << YAML::Key << "Key" << YAML::Value << k;
-            out << YAML::Key << "SourceType" << YAML::Value << static_cast<int>(v.sourceType);
-            out << YAML::Key << "SourceCode" << YAML::Value << v.sourceCode;
-            out << YAML::EndMap;
+            sr.BeginMap();
+            sr.AddKeyValue("Key", k);
+            sr.AddKeyValue("SourceType", static_cast<int>(v.sourceType));
+            sr.AddKeyValue("SourceCode", v.sourceCode);
+            sr.EndMap();
         }
-        out << YAML::EndSeq;
-        out << YAML::EndMap;
+        sr.EndSequence();
+        sr.EndMap();
 
-        std::error_code ec;
         if (filepath.has_parent_path())
+        {
+            std::error_code ec;
             std::filesystem::create_directories(filepath.parent_path(), ec);
-        std::ofstream f(filepath);
-        if (!f.is_open()) return false;
-        f << out.c_str();
+        }
+
+        sr.Serialize();
         return true;
     }
 
     bool EnhancedInputSubsystem::LoadUserOverrides(const std::filesystem::path &filepath)
     {
-        if (!std::filesystem::exists(filepath)) return false;
-        try
+        const JsonNode root = Serializer::Deserialize(filepath);
+        if (!root) return false;
+        const JsonNode seq = root["UserInputOverrides"];
+        if (!seq || !seq.IsSequence()) return false;
+        m_UserOverrides.clear();
+        for (const JsonNode &item : seq)
         {
-            YAML::Node root = YAML::LoadFile(filepath.string());
-            auto seq = root["UserInputOverrides"];
-            if (!seq || !seq.IsSequence()) return false;
-            m_UserOverrides.clear();
-            for (const auto &item : seq)
-            {
-                std::string k = item["Key"].as<std::string>("");
-                if (k.empty()) continue;
-                BindingOverride ov;
-                ov.sourceType = static_cast<InputPhysicalSourceType>(item["SourceType"].as<int>(0));
-                ov.sourceCode = item["SourceCode"].as<uint32_t>(0);
-                m_UserOverrides[k] = ov;
-            }
-            return true;
+            std::string k = item["Key"].as<std::string>("");
+            if (k.empty()) continue;
+            BindingOverride ov;
+            ov.sourceType = static_cast<InputPhysicalSourceType>(item["SourceType"].as<int>(0));
+            ov.sourceCode = item["SourceCode"].as<uint32_t>(0);
+            m_UserOverrides[k] = ov;
         }
-        catch (...)
-        {
-            return false;
-        }
+        return true;
     }
 
     std::string EnhancedInputSubsystem::GetGlyphForAction(const std::string &actionName, InputDeviceType device) const

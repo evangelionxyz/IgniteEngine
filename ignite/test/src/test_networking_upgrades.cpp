@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+#include "shared_test_project.hpp"
 #include <gtest/gtest.h>
 
 #include <ignite/net/network_manager.hpp>
@@ -22,21 +23,18 @@ TEST(NetworkingUpgrades, ProjectServerSettingsRoundtrip)
     NetworkManager *net = NetworkManager::GetInstance();
     ASSERT_NE(net, nullptr);
 
-    const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteNetSettingsTest";
+    const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+        ignite::test::ScriptingTestTag::Name, "IgniteNetSettingsTest");
     std::error_code ec;
-    std::filesystem::remove_all(tempDir, ec);
-    std::filesystem::create_directories(tempDir, ec);
 
-    ProjectInfo info;
-    info.name = "NetSyncProj";
-    info.rootDirectory = tempDir;
-    info.filepath = tempDir / "NetSyncProj.ixproj";
-    info.serverSettings.port = 9150;
-    info.serverSettings.tickRate = 75;
-    info.serverSettings.snapshotRate = 25;
-    info.serverSettings.maxClients = 32;
-
-    Ref<Project> proj = Project::Create(info);
+    Ref<Project> proj = ignite::test::SharedTestProjectManager::EnsureProject(
+        ignite::test::ScriptingTestTag::Name,
+        ignite::test::ScriptingTestTag::GenerateCSharpProject,
+        false);
+    proj->GetInfo().serverSettings.port = 9150;
+    proj->GetInfo().serverSettings.tickRate = 75;
+    proj->GetInfo().serverSettings.snapshotRate = 25;
+    proj->GetInfo().serverSettings.maxClients = 32;
     net->SyncFromProject(proj.get());
 
     const ServerSettings fetched = net->GetServerSettings();
@@ -54,16 +52,14 @@ TEST(NetworkingUpgrades, ProjectServerSettingsRoundtrip)
 
 TEST(NetworkingUpgrades, NetworkIdentitySerializationOmitsRuntimeOwnershipAndId)
 {
-    const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteNetSceneSerializeTest";
+    const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+        ignite::test::ScriptingTestTag::Name, "IgniteNetSceneSerializeTest");
     std::error_code ec;
-    std::filesystem::remove_all(tempDir, ec);
-    std::filesystem::create_directories(tempDir, ec);
 
-    ProjectInfo info;
-    info.name = "NetSerializeProj";
-    info.rootDirectory = tempDir;
-    info.filepath = tempDir / "NetSerializeProj.ixproj";
-    Ref<Project> proj = Project::Create(info);
+    Ref<Project> proj = ignite::test::SharedTestProjectManager::EnsureProject(
+        ignite::test::ScriptingTestTag::Name,
+        ignite::test::ScriptingTestTag::GenerateCSharpProject,
+        false);
 
     const std::filesystem::path scenePath = tempDir / "net_test.ixscene";
     uint64_t expectedEntityId = 0;

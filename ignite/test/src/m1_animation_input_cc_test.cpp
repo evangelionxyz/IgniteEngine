@@ -20,6 +20,7 @@
 #include "ignite/serializer/entity_serializer.hpp"
 #include "ignite/serializer/serializer.hpp"
 #include "ignite/scene/scene.hpp"
+#include "shared_test_project.hpp"
 #include "ignite/scene/scene_manager.hpp"
 #include "ignite/graphics/ui/ui_data_model.hpp"
 
@@ -27,22 +28,11 @@ using namespace ignite;
 
 namespace
 {
-    Ref<Project> CreateM1TestProject(const std::string &name)
+    Ref<Project> CreateM1TestProject(const std::string &/*name*/)
     {
-        const std::filesystem::path root = vfs::GetExecutableDirectory() / "test-resources" / "temp" / name;
-        if (std::filesystem::exists(root))
-            std::filesystem::remove_all(root);
-        std::filesystem::create_directories(root);
-
-        ProjectInfo info;
-        info.name = name;
-        info.filepath = root / (name + ".ixproj");
-        info.rootDirectory = root;
-        info.assetDirectory = "Assets";
-        info.scriptsDirectory = "Scripts";
-        info.assetRegistryFilepath = "AssetRegistry.ixreg";
-        info.configuration = ProjectConfiguration::Release;
-        return Project::Create(info);
+        return ignite::test::SharedTestProjectManager::EnsureProject(
+            ignite::test::GameplayAndInputTestTag::Name,
+            ignite::test::GameplayAndInputTestTag::GenerateCSharpProject);
     }
 
     Ref<SkeletalAnimation> MakeTestClip(const std::string &name, float durationSec, float tps = 30.0f)
@@ -147,7 +137,6 @@ TEST(M1AnimationNotifyTests, TriggerExpiryAutoConsumeAndSelfTransition)
     EXPECT_FLOAT_EQ(rt.stateNormalized, 0.0f);
 
     project.reset();
-    Project::CloseActive();
 }
 
 TEST(M1AnimationNotifyTests, HalfOpenWrapNotifyStatesHitchSkipAndMontageRootMotion)
@@ -221,7 +210,6 @@ TEST(M1AnimationNotifyTests, HalfOpenWrapNotifyStatesHitchSkipAndMontageRootMoti
     EXPECT_NEAR(mrt.rootMotionDelta.z, 1.0f, 0.05f);
 
     project.reset();
-    Project::CloseActive();
 }
 
 TEST(M1EnhancedInputTests, AssetRoundTripModifiersTriggersPriorityAndDataModel)
@@ -324,7 +312,6 @@ TEST(M1EnhancedInputTests, AssetRoundTripModifiersTriggersPriorityAndDataModel)
     EXPECT_EQ(ei.GetGlyphForAction("Dodge", InputDeviceType::KeyboardMouse), "Space");
 
     project.reset();
-    Project::CloseActive();
 }
 
 TEST(M1CharacterControllerFeelTests, CoyoteJumpBufferAndSerializationRoundTrip)
@@ -375,5 +362,4 @@ TEST(M1CharacterControllerFeelTests, CoyoteJumpBufferAndSerializationRoundTrip)
     loaded.reset();
     scene.reset();
     project.reset();
-    Project::CloseActive();
 }

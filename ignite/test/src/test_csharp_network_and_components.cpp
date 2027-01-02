@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+#include "test_paths.hpp"
 #include <gtest/gtest.h>
 
 #include "ignite/core/application.hpp"
@@ -91,10 +92,8 @@ TEST(NetReplication, LocalPlayerStaysVisibleOnConnectAndRestoresOnDisconnect)
 
 TEST(CSharpScripting, ExposesServerNetworkAndNewComponentsEndToEnd)
 {
-    const std::filesystem::path projectDir = vfs::GetExecutableDirectory() / "test-resources" / "temp" / "CSharpNetAndCompTest";
+    const std::filesystem::path projectDir = ignite::test::MakeTempDir("CSharpNetAndCompTest");
     std::error_code ec;
-    std::filesystem::remove_all(projectDir, ec);
-    std::filesystem::create_directories(projectDir, ec);
 
     ProjectInfo info;
     info.name = "CSharpNetAndCompTest";

@@ -6,11 +6,7 @@
 
 #include "ignite/core/logger.hpp"
 #include "ignite/asset/asset_manager.hpp"
-
-#pragma warning(push)
-#pragma warning(disable : 4275 4251)
-#include <yaml-cpp/yaml.h>
-#pragma warning(pop)
+#include "ignite/serializer/serializer.hpp"
 
 namespace ignite
 {
@@ -75,86 +71,74 @@ namespace ignite
 
     bool AnimationMontage::Serialize(const std::filesystem::path &filepath)
     {
-        YAML::Emitter out;
-        out << YAML::BeginMap;
-        out << YAML::Key << "AnimationMontage" << YAML::Value << YAML::BeginMap;
-        out << YAML::Key << "Version" << YAML::Value << 3;
-        out << YAML::Key << "Name" << YAML::Value << name;
-        out << YAML::Key << "AnimationHandle" << YAML::Value << static_cast<uint64_t>(m_AnimationHandle);
-        out << YAML::Key << "SkeletonHandle" << YAML::Value << static_cast<uint64_t>(m_SkeletonHandle);
+        Serializer sr(filepath);
+        sr.BeginMap();
+        sr.BeginMap("AnimationMontage");
+        sr.AddKeyValue("Version", 3);
+        sr.AddKeyValue("Name", name);
+        sr.AddKeyValue("AnimationHandle", static_cast<uint64_t>(m_AnimationHandle));
+        sr.AddKeyValue("SkeletonHandle", static_cast<uint64_t>(m_SkeletonHandle));
 
         // Range-based notifies
-        out << YAML::Key << "Notifies" << YAML::Value << YAML::BeginSeq;
+        sr.BeginSequence("Notifies");
         for (const auto &[notifyName, notify] : m_Notifies)
         {
-            out << YAML::BeginMap;
-            out << YAML::Key << "Name" << YAML::Value << notifyName;
-            out << YAML::Key << "StartTime" << YAML::Value << notify.startTime;
-            out << YAML::Key << "EndTime" << YAML::Value << notify.endTime;
-            out << YAML::EndMap;
+            sr.BeginMap();
+            sr.AddKeyValue("Name", notifyName);
+            sr.AddKeyValue("StartTime", notify.startTime);
+            sr.AddKeyValue("EndTime", notify.endTime);
+            sr.EndMap();
         }
-        out << YAML::EndSeq;
+        sr.EndSequence();
 
         // Timestep-based notify callbacks (v2)
-        out << YAML::Key << "NotifyCallbacks" << YAML::Value << YAML::BeginSeq;
+        sr.BeginSequence("NotifyCallbacks");
         for (const auto &cb : m_NotifyCallbacks)
         {
-            out << YAML::BeginMap;
-            out << YAML::Key << "Timestep" << YAML::Value << cb.timestep;
-            out << YAML::Key << "ActionType" << YAML::Value << static_cast<uint32_t>(cb.actionType);
-            out << YAML::Key << "CallbackName" << YAML::Value << cb.callbackName;
-            out << YAML::Key << "AudioHandle" << YAML::Value << static_cast<uint64_t>(cb.audioHandle);
-            out << YAML::Key << "SocketOrBoneName" << YAML::Value << cb.socketOrBoneName;
-            out << YAML::Key << "VolumeMultiplier" << YAML::Value << cb.volumeMultiplier;
-            out << YAML::Key << "PitchVariance" << YAML::Value << cb.pitchVariance;
-            out << YAML::Key << "SurfaceLookup" << YAML::Value << cb.surfaceLookup;
-            out << YAML::EndMap;
+            sr.BeginMap();
+            sr.AddKeyValue("Timestep", cb.timestep);
+            sr.AddKeyValue("ActionType", static_cast<uint32_t>(cb.actionType));
+            sr.AddKeyValue("CallbackName", cb.callbackName);
+            sr.AddKeyValue("AudioHandle", static_cast<uint64_t>(cb.audioHandle));
+            sr.AddKeyValue("SocketOrBoneName", cb.socketOrBoneName);
+            sr.AddKeyValue("VolumeMultiplier", cb.volumeMultiplier);
+            sr.AddKeyValue("PitchVariance", cb.pitchVariance);
+            sr.AddKeyValue("SurfaceLookup", cb.surfaceLookup);
+            sr.EndMap();
         }
-        out << YAML::EndSeq;
+        sr.EndSequence();
 
         // Body part mask (v2)
-        out << YAML::Key << "MaskedJoints" << YAML::Value << YAML::BeginSeq;
+        sr.BeginSequence("MaskedJoints");
         for (int32_t jointIdx : m_MaskedJoints)
         {
-            out << jointIdx;
+            sr.AddValue(jointIdx);
         }
-        out << YAML::EndSeq;
+        sr.EndSequence();
 
-        out << YAML::EndMap;
-        out << YAML::EndMap;
+        sr.EndMap();
+        sr.EndMap();
 
-        std::ofstream file(filepath);
-        if (!file.is_open())
+        if (filepath.has_parent_path())
         {
-            LOG_ERROR("[AnimationMontage] Failed to open file for writing: {}", filepath.string());
-            return false;
+            std::error_code ec;
+            std::filesystem::create_directories(filepath.parent_path(), ec);
         }
 
-        file << out.c_str();
+        sr.Serialize();
         SetDirtyFlag(false);
         return true;
     }
 
     Ref<AnimationMontage> AnimationMontage::Deserialize(const std::filesystem::path &filepath)
     {
-        if (!std::filesystem::exists(filepath))
+        const JsonNode root = Serializer::Deserialize(filepath);
+        if (!root)
         {
-            LOG_ERROR("[AnimationMontage] File does not exist: {}", filepath.string());
             return nullptr;
         }
 
-        YAML::Node root;
-        try
-        {
-            root = YAML::LoadFile(filepath.string());
-        }
-        catch (const YAML::Exception &e)
-        {
-            LOG_ERROR("[AnimationMontage] YAML parse error: {}", e.what());
-            return nullptr;
-        }
-
-        YAML::Node node = root["AnimationMontage"];
+        const JsonNode node = root["AnimationMontage"];
         if (!node)
         {
             return nullptr;
@@ -168,9 +152,9 @@ namespace ignite
         if (auto n = node["SkeletonHandle"]) montage->m_SkeletonHandle = AssetHandle(n.as<uint64_t>());
 
         // Range-based notifies (all versions)
-        if (YAML::Node notifiesNode = node["Notifies"]; notifiesNode && notifiesNode.IsSequence())
+        if (const JsonNode notifiesNode = node["Notifies"]; notifiesNode && notifiesNode.IsSequence())
         {
-            for (const auto &notifyNode : notifiesNode)
+            for (const JsonNode &notifyNode : notifiesNode)
             {
                 std::string notifyName;
                 AnimNotif notify;
@@ -186,13 +170,13 @@ namespace ignite
             }
         }
 
-        // Timestep-based notify callbacks (v2+, backward compatible)
+        // Timestep-based notify callbacks (v2+)
         if (version >= 2)
         {
-            if (YAML::Node callbacksNode = node["NotifyCallbacks"]; callbacksNode && callbacksNode.IsSequence())
+            if (const JsonNode callbacksNode = node["NotifyCallbacks"]; callbacksNode && callbacksNode.IsSequence())
             {
                 montage->m_NotifyCallbacks.reserve(callbacksNode.size());
-                for (const auto &cbNode : callbacksNode)
+                for (const JsonNode &cbNode : callbacksNode)
                 {
                     AnimNotifyCallback cb;
                     if (auto n = cbNode["Timestep"]) cb.timestep = n.as<float>();
@@ -208,10 +192,10 @@ namespace ignite
             }
 
             // Body part mask (v2+)
-            if (YAML::Node maskedNode = node["MaskedJoints"]; maskedNode && maskedNode.IsSequence())
+            if (const JsonNode maskedNode = node["MaskedJoints"]; maskedNode && maskedNode.IsSequence())
             {
                 montage->m_MaskedJoints.reserve(maskedNode.size());
-                for (const auto &jointNode : maskedNode)
+                for (const JsonNode &jointNode : maskedNode)
                 {
                     montage->m_MaskedJoints.push_back(jointNode.as<int32_t>());
                 }

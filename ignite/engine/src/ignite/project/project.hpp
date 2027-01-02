@@ -79,6 +79,7 @@ namespace ignite
         NavigationSettings navigationSettings;
         ProjectConfiguration configuration = ProjectConfiguration::Debug;
         ProjectOpenMode openMode = ProjectOpenMode::Editor;
+        bool generateCSharpProject = true;
     };
 
     using ProjectCallbackFn = std::function<void(bool)>;

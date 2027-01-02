@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+#include "test_paths.hpp"
 #include <gtest/gtest.h>
 
 #include "ignite/graphics/dds_loader.hpp"
@@ -146,12 +147,10 @@ namespace
 
     TEST(DDSLoaderTests, ParsesRealBistroDDSIfPresent)
     {
-        const std::filesystem::path baseColor = "D:/Dev/IgniteEngine/projects/ExternalAssets/Bistro_v5_2/Textures/Antenna_Metal_BaseColor.dds";
-        const std::filesystem::path normalMap = "D:/Dev/IgniteEngine/projects/ExternalAssets/Bistro_v5_2/Textures/Antenna_Metal_Normal.dds";
-        if (!std::filesystem::exists(baseColor) || !std::filesystem::exists(normalMap))
-        {
-            GTEST_SKIP() << "Bistro DDS textures not present on disk.";
-        }
+        const std::filesystem::path baseColor = ignite::test::ExternalAssetsDir() / "Bistro_v5_2/Textures/Antenna_Metal_BaseColor.dds";
+        const std::filesystem::path normalMap = ignite::test::ExternalAssetsDir() / "Bistro_v5_2/Textures/Antenna_Metal_Normal.dds";
+        IGNITE_REQUIRE_TEST_PATH(baseColor);
+        IGNITE_REQUIRE_TEST_PATH(normalMap);
 
         DDSHeaderInfo bcInfo{};
         ASSERT_TRUE(DDSLoader::ReadHeader(baseColor, bcInfo));

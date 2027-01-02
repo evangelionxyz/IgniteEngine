@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include "shared_test_project.hpp"
 #include "ignite/asset/asset.hpp"
 #include "ignite/asset/asset_importer.hpp"
 #include "ignite/asset/asset_manager.hpp"
@@ -35,26 +36,11 @@ namespace
 {
     Ref<Project> CreateTempProject(const std::string &name, std::filesystem::path &outDir)
     {
-        const std::filesystem::path testResourcesRoot = vfs::GetExecutableDirectory() / "test-resources";
-        outDir = testResourcesRoot / "temp" / name;
-
-        std::error_code ec;
-        if (std::filesystem::exists(outDir, ec))
-        {
-            std::filesystem::remove_all(outDir, ec);
-        }
-        std::filesystem::create_directories(outDir, ec);
-
-        ProjectInfo info{};
-        info.name = name;
-        info.filepath = outDir / (name + ".ixproj");
-        info.rootDirectory = outDir;
-        info.assetDirectory = "Assets";
-        info.scriptsDirectory = "Scripts";
-        info.assetRegistryFilepath = "AssetRegistry.ixreg";
-        info.configuration = ProjectConfiguration::Debug;
-
-        Ref<Project> project = Project::Create(info);
+        Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+            ignite::test::AssetAndSceneTestTag::Name,
+            ignite::test::AssetAndSceneTestTag::GenerateCSharpProject);
+        outDir = ignite::test::SharedTestProjectManager::GetSubdir(
+            ignite::test::AssetAndSceneTestTag::Name, name, true);
         if (project)
         {
             AssetManager::GetInstance()->SetActiveProject(project);
@@ -177,7 +163,7 @@ TEST(ThumbnailsAndWatcher, MaterialSphereAndGltfMeshThumbnailGenerationAndCachin
     // 2. Import a real glTF model (Avocado if available, otherwise procedural cube mesh)
     AssetHandle meshHandle = AssetHandle();
     std::filesystem::path meshPath;
-    const std::filesystem::path avocadoGltf = "E:/3D Models/glTF-Sample-Models/2.0/Avocado/glTF/Avocado.gltf";
+    const std::filesystem::path avocadoGltf = ignite::test::ExternalAssetsDir() / "3D Models/glTF-Sample-Models/2.0/Avocado/glTF/Avocado.gltf";
     if (std::filesystem::exists(avocadoGltf))
     {
         AssetMetaData srcMeta{ avocadoGltf, AssetType::StaticMesh };
@@ -399,11 +385,8 @@ TEST(ThumbnailsAndWatcher, MeshSourceTrackingOnlyIfExistsAndAutoReload)
     }
 
     // Part B: Mesh whose source glTF DOES exist IS watched, and editing the glTF reloads mesh + material!
-    const std::filesystem::path sampleBoxDir = "E:/3D Models/glTF-Sample-Models/2.0/Box/glTF";
-    if (!std::filesystem::exists(sampleBoxDir / "Box.gltf"))
-    {
-        GTEST_SKIP() << "Box.gltf sample not found at E:/3D Models/glTF-Sample-Models/2.0/Box/glTF";
-    }
+    const std::filesystem::path sampleBoxDir = ignite::test::ExternalAssetsDir() / "3D Models/glTF-Sample-Models/2.0/Box/glTF";
+    IGNITE_REQUIRE_TEST_PATH(sampleBoxDir / "Box.gltf");
 
     const std::filesystem::path externalSourceDir = projectDir / "ExternalSources" / "Box";
     std::filesystem::create_directories(externalSourceDir);

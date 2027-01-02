@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+#include "shared_test_project.hpp"
 #include <gtest/gtest.h>
 
 #include "ignite/core/device/device_manager.hpp"
@@ -236,15 +237,13 @@ TEST(GIAssetIOTests, IGCubeRoundTripAndValidation)
 
 TEST(GIAssetIOTests, CornellBoxBakeColorBleedingAndReload)
 {
-    const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteCornellBakeTest";
+    const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+        ignite::test::RenderingAndGITestTag::Name, "IgniteCornellBakeTest");
     std::error_code ec;
-    std::filesystem::remove_all(tempDir, ec);
-    std::filesystem::create_directories(tempDir, ec);
 
-    ProjectInfo info;
-    info.name = "CornellBakeTest";
-    info.rootDirectory = tempDir;
-    Ref<Project> project = Project::Create(info);
+    Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+        ignite::test::RenderingAndGITestTag::Name,
+        ignite::test::RenderingAndGITestTag::GenerateCSharpProject);
     ASSERT_NE(project, nullptr);
 
     AssetManager *assetManager = AssetManager::GetInstance();

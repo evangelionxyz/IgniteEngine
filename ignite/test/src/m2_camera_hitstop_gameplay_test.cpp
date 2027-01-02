@@ -9,6 +9,7 @@
 #include "ignite/scene/camera_manager.hpp"
 #include "ignite/serializer/entity_serializer.hpp"
 #include "ignite/serializer/serializer.hpp"
+#include "shared_test_project.hpp"
 #include "ignite/core/vfs/vfs.hpp"
 #include "ignite/project/project.hpp"
 
@@ -20,22 +21,11 @@ namespace
 {
     using namespace ignite;
 
-    Ref<Project> CreateM2TestProject(const std::string &name)
+    Ref<Project> CreateM2TestProject(const std::string &/*name*/)
     {
-        const std::filesystem::path root = vfs::GetExecutableDirectory() / "test-resources" / "temp" / name;
-        if (std::filesystem::exists(root))
-            std::filesystem::remove_all(root);
-        std::filesystem::create_directories(root);
-
-        ProjectInfo info;
-        info.name = name;
-        info.filepath = root / (name + ".ixproj");
-        info.rootDirectory = root;
-        info.assetDirectory = "Assets";
-        info.scriptsDirectory = "Scripts";
-        info.assetRegistryFilepath = "AssetRegistry.ixreg";
-        info.configuration = ProjectConfiguration::Release;
-        return Project::Create(info);
+        return ignite::test::SharedTestProjectManager::EnsureProject(
+            ignite::test::GameplayAndInputTestTag::Name,
+            ignite::test::GameplayAndInputTestTag::GenerateCSharpProject);
     }
 
     class M2CameraManagerTests : public ::testing::Test
@@ -54,7 +44,6 @@ namespace
         {
             m_Scene.reset();
             m_Project.reset();
-            Project::CloseActive();
         }
     };
 
@@ -197,7 +186,6 @@ namespace
 
         scene.reset();
         project.reset();
-        Project::CloseActive();
     }
 
     TEST(M2GameplayTagTests, HierarchicalMatchingAndSerializationRoundTrip)
@@ -257,6 +245,5 @@ namespace
         loaded.reset();
         scene.reset();
         project.reset();
-        Project::CloseActive();
     }
 }

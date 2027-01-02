@@ -17,6 +17,7 @@
 #include "ignite/scene/scene.hpp"
 #include "ignite/scene/scene_manager.hpp"
 
+#include "shared_test_project.hpp"
 #include <gtest/gtest.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/packing.hpp>
@@ -182,16 +183,14 @@ namespace ignite::tests
 
     TEST(GTAOTests, DepthPrepassAndGTAOEndToEndResizeAndIndirectOnly)
     {
-        const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteGTAOEndToEndTest";
+        const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+            ignite::test::RenderingAndGITestTag::Name, "IgniteGTAOEndToEndTest");
         std::error_code ec;
-        std::filesystem::remove_all(tempDir, ec);
         std::filesystem::create_directories(tempDir / "Assets", ec);
 
-        ProjectInfo info;
-        info.name = "GTAOEndToEndTest";
-        info.rootDirectory = tempDir;
-        info.filepath = tempDir / "GTAOEndToEndTest.ixproj";
-        Ref<Project> project = Project::Create(info);
+        Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+            ignite::test::RenderingAndGITestTag::Name,
+            ignite::test::RenderingAndGITestTag::GenerateCSharpProject);
         ASSERT_NE(project, nullptr);
 
         AssetManager *assetManager = AssetManager::GetInstance();
@@ -376,16 +375,14 @@ namespace ignite::tests
 
     TEST(GIToolingTests, ComputeSceneBakeHashDeterminismAndInvalidation)
     {
-        const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteGIBakeHashTest";
+        const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+            ignite::test::RenderingAndGITestTag::Name, "IgniteGIBakeHashTest");
         std::error_code ec;
-        std::filesystem::remove_all(tempDir, ec);
         std::filesystem::create_directories(tempDir / "Assets", ec);
 
-        ProjectInfo info;
-        info.name = "GIBakeHashTest";
-        info.rootDirectory = tempDir;
-        info.filepath = tempDir / "GIBakeHashTest.ixproj";
-        Ref<Project> project = Project::Create(info);
+        Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+            ignite::test::RenderingAndGITestTag::Name,
+            ignite::test::RenderingAndGITestTag::GenerateCSharpProject);
         ASSERT_NE(project, nullptr);
 
         AssetManager *assetManager = AssetManager::GetInstance();
@@ -470,16 +467,14 @@ namespace ignite::tests
 
     TEST(GIToolingTests, AgentControllerGICommandsAndRenderSettings)
     {
-        const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteAgentGITest";
+        const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+            ignite::test::RenderingAndGITestTag::Name, "IgniteAgentGITest");
         std::error_code ec;
-        std::filesystem::remove_all(tempDir, ec);
         std::filesystem::create_directories(tempDir / "Assets", ec);
 
-        ProjectInfo info;
-        info.name = "AgentGITest";
-        info.rootDirectory = tempDir;
-        info.filepath = tempDir / "AgentGITest.ixproj";
-        Ref<Project> project = Project::Create(info);
+        Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+            ignite::test::RenderingAndGITestTag::Name,
+            ignite::test::RenderingAndGITestTag::GenerateCSharpProject);
         ASSERT_NE(project, nullptr);
 
         AssetManager *assetManager = AssetManager::GetInstance();

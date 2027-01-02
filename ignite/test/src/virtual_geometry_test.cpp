@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+#include "shared_test_project.hpp"
 #include <gtest/gtest.h>
 
 #include "ignite/asset/asset_manager.hpp"
@@ -399,16 +400,14 @@ TEST(VirtualGeometryGPU, CullRasterResolveAndDebugViews)
     auto *assetManager = ignite::AssetManager::GetInstance();
     ASSERT_NE(assetManager, nullptr);
 
-    const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "ignite_vgeom_gpu_test";
+    const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+        ignite::test::RenderingAndGITestTag::Name, "ignite_vgeom_gpu_test");
     std::error_code ec;
-    std::filesystem::remove_all(tempDir, ec);
     std::filesystem::create_directories(tempDir / "Assets", ec);
 
-    ignite::ProjectInfo info;
-    info.name = "VGeomGPUTest";
-    info.rootDirectory = tempDir;
-    info.filepath = tempDir / "VGeomGPUTest.ixproj";
-    Ref<ignite::Project> project = ignite::Project::Create(info);
+    Ref<ignite::Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+        ignite::test::RenderingAndGITestTag::Name,
+        ignite::test::RenderingAndGITestTag::GenerateCSharpProject);
     ASSERT_NE(project, nullptr);
     assetManager->SetActiveProject(project);
 
@@ -587,16 +586,14 @@ TEST(VirtualGeometryGPU, MultiMaterialWaveNo8x8CrossBleed)
     auto *assetManager = ignite::AssetManager::GetInstance();
     ASSERT_NE(assetManager, nullptr);
 
-    const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "ignite_vgeom_wave_test";
+    const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+        ignite::test::RenderingAndGITestTag::Name, "ignite_vgeom_wave_test");
     std::error_code ec;
-    std::filesystem::remove_all(tempDir, ec);
     std::filesystem::create_directories(tempDir / "Assets", ec);
 
-    ignite::ProjectInfo info;
-    info.name = "VGeomWaveTest";
-    info.rootDirectory = tempDir;
-    info.filepath = tempDir / "VGeomWaveTest.ixproj";
-    Ref<ignite::Project> project = ignite::Project::Create(info);
+    Ref<ignite::Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+        ignite::test::RenderingAndGITestTag::Name,
+        ignite::test::RenderingAndGITestTag::GenerateCSharpProject);
     ASSERT_NE(project, nullptr);
     assetManager->SetActiveProject(project);
 

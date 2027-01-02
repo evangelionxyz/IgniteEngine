@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+#include "shared_test_project.hpp"
 #include <gtest/gtest.h>
 
 #include "ignite/audio/fmod_audio.hpp"
@@ -178,20 +179,11 @@ TEST(AudioListenerTest, SerializationAndSnapshotRoundtrip)
     EXPECT_FLOAT_EQ(rAs.maxDistance, 120.0f);
 
     // SceneSerializer file roundtrip
-    const std::filesystem::path tempDir = ignite::vfs::GetExecutableDirectory() / "test-resources" / "temp" / "audio_listener_ser";
-    std::error_code ec;
-    std::filesystem::remove_all(tempDir, ec);
-    std::filesystem::create_directories(tempDir, ec);
-
-    ignite::ProjectInfo projInfo{};
-    projInfo.name = "AudioListenerTestProj";
-    projInfo.rootDirectory = tempDir;
-    projInfo.filepath = tempDir / "AudioListenerTestProj.ixproj";
-    projInfo.assetDirectory = "Assets";
-    projInfo.scriptsDirectory = "Scripts";
-    projInfo.assetRegistryFilepath = "AssetRegistry.ixreg";
-    projInfo.configuration = ignite::ProjectConfiguration::Debug;
-    Ref<ignite::Project> project = ignite::Project::Create(projInfo);
+    const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+        ignite::test::GameplayAndInputTestTag::Name, "audio_listener_ser");
+    Ref<ignite::Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+        ignite::test::GameplayAndInputTestTag::Name,
+        ignite::test::GameplayAndInputTestTag::GenerateCSharpProject);
     ASSERT_NE(project, nullptr);
 
     const std::filesystem::path sceneFile = tempDir / "audio_listener_roundtrip.ixscene";
@@ -223,6 +215,6 @@ TEST(AudioListenerTest, SerializationAndSnapshotRoundtrip)
     dstScene.reset();
     srcScene.reset();
     project.reset();
-    ignite::Project::CloseActive();
+    std::error_code ec;
     std::filesystem::remove_all(tempDir, ec);
 }

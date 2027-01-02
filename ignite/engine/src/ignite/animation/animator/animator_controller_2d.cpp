@@ -5,11 +5,7 @@
 #include "ignite/asset/asset_manager.hpp"
 #include "animator_controller_2d.hpp"
 #include "ignite/core/logger.hpp"
-
-#pragma warning(push)
-#pragma warning(disable : 4275 4251)
-#include <yaml-cpp/yaml.h>
-#pragma warning(pop)
+#include "ignite/serializer/serializer.hpp"
 
 
 namespace ignite
@@ -80,58 +76,58 @@ namespace ignite
     // -----------------------------------------------------------------------
     bool AnimatorController2D::Serialize(const std::filesystem::path &filepath)
     {
-        YAML::Emitter out;
-        out << YAML::BeginMap;
-        out << YAML::Key << "AnimatorController2D" << YAML::Value << YAML::BeginMap;
-        out << YAML::Key << "DefaultState" << YAML::Value << defaultState;
+        Serializer sr(filepath);
+        sr.BeginMap();
+        sr.BeginMap("AnimatorController2D");
+        sr.AddKeyValue("DefaultState", defaultState);
 
         // States
-        out << YAML::Key << "States" << YAML::Value << YAML::BeginSeq;
+        sr.BeginSequence("States");
         for (const auto &s : states)
         {
-            out << YAML::BeginMap;
-            out << YAML::Key << "Name"       << YAML::Value << s.name;
-            out << YAML::Key << "AnimHandle" << YAML::Value << static_cast<uint64_t>(s.GetAnimationAssetHandle());
-            out << YAML::Key << "EditorPos"  << YAML::Value << YAML::Flow << YAML::BeginSeq << s.editorPos.x << s.editorPos.y << YAML::EndSeq;
-            out << YAML::EndMap;
+            sr.BeginMap();
+            sr.AddKeyValue("Name", s.name);
+            sr.AddKeyValue("AnimHandle", static_cast<uint64_t>(s.GetAnimationAssetHandle()));
+            sr.AddKeyValue("EditorPos", s.editorPos);
+            sr.EndMap();
         }
-        out << YAML::EndSeq;
+        sr.EndSequence();
 
         // Params
-        out << YAML::Key << "Params" << YAML::Value << YAML::BeginSeq;
+        sr.BeginSequence("Params");
         for (const auto &[paramName, p] : params)
         {
-            out << YAML::BeginMap;
-            out << YAML::Key << "Name" << YAML::Value << p.name;
-            out << YAML::Key << "Type" << YAML::Value << anim_utils::ParamTypeToStr(p.type);
+            sr.BeginMap();
+            sr.AddKeyValue("Name", p.name);
+            sr.AddKeyValue("Type", anim_utils::ParamTypeToStr(p.type));
             switch (p.type)
             {
-            case AnimParam::Type::Float:  out << YAML::Key << "Value" << YAML::Value << p.floatVal; break;
-            case AnimParam::Type::Int:    out << YAML::Key << "Value" << YAML::Value << p.intVal;   break;
-            case AnimParam::Type::Bool:   out << YAML::Key << "Value" << YAML::Value << p.boolVal;  break;
-            case AnimParam::Type::String: out << YAML::Key << "Value" << YAML::Value << p.strVal;   break;
+            case AnimParam::Type::Float:  sr.AddKeyValue("Value", p.floatVal); break;
+            case AnimParam::Type::Int:    sr.AddKeyValue("Value", p.intVal);   break;
+            case AnimParam::Type::Bool:   sr.AddKeyValue("Value", p.boolVal);  break;
+            case AnimParam::Type::String: sr.AddKeyValue("Value", p.strVal);   break;
             default: break;
             }
-            out << YAML::EndMap;
+            sr.EndMap();
         }
-        out << YAML::EndSeq;
+        sr.EndSequence();
 
         // Transitions
-        out << YAML::Key << "Transitions" << YAML::Value << YAML::BeginSeq;
+        sr.BeginSequence("Transitions");
         for (const auto &tr : transitions)
         {
-            out << YAML::BeginMap;
-            out << YAML::Key << "From"        << YAML::Value << tr.fromState;
-            out << YAML::Key << "To"          << YAML::Value << tr.toState;
-            out << YAML::Key << "HasExitTime" << YAML::Value << tr.hasExitTime;
-            out << YAML::Key << "ExitTime"    << YAML::Value << tr.exitTime;
+            sr.BeginMap();
+            sr.AddKeyValue("From", tr.fromState);
+            sr.AddKeyValue("To", tr.toState);
+            sr.AddKeyValue("HasExitTime", tr.hasExitTime);
+            sr.AddKeyValue("ExitTime", tr.exitTime);
 
-            out << YAML::Key << "Conditions" << YAML::Value << YAML::BeginSeq;
+            sr.BeginSequence("Conditions");
             for (const auto &cond : tr.conditions)
             {
-                out << YAML::BeginMap;
-                out << YAML::Key << "Param" << YAML::Value << cond.paramName;
-                out << YAML::Key << "Op"    << YAML::Value << anim_utils::OpToStr(cond.op);
+                sr.BeginMap();
+                sr.AddKeyValue("Param", cond.paramName);
+                sr.AddKeyValue("Op", anim_utils::OpToStr(cond.op));
 
                 // Find param type for threshold serialization
                 const AnimParam *param = GetParam(cond.paramName);
@@ -139,36 +135,35 @@ namespace ignite
                 {
                     switch (param->type)
                     {
-                    case AnimParam::Type::Float:  out << YAML::Key << "Threshold" << YAML::Value << cond.floatThreshold; break;
-                    case AnimParam::Type::Int:    out << YAML::Key << "Threshold" << YAML::Value << cond.intThreshold;   break;
-                    case AnimParam::Type::Bool:   out << YAML::Key << "Threshold" << YAML::Value << cond.boolThreshold;  break;
-                    case AnimParam::Type::String: out << YAML::Key << "Threshold" << YAML::Value << cond.strThreshold;   break;
+                    case AnimParam::Type::Float:  sr.AddKeyValue("Threshold", cond.floatThreshold); break;
+                    case AnimParam::Type::Int:    sr.AddKeyValue("Threshold", cond.intThreshold);   break;
+                    case AnimParam::Type::Bool:   sr.AddKeyValue("Threshold", cond.boolThreshold);  break;
+                    case AnimParam::Type::String: sr.AddKeyValue("Threshold", cond.strThreshold);   break;
                     default: break;
                     }
                 }
                 else
                 {
-                    out << YAML::Key << "Threshold" << YAML::Value << cond.floatThreshold;
+                    sr.AddKeyValue("Threshold", cond.floatThreshold);
                 }
 
-                out << YAML::EndMap;
+                sr.EndMap();
             }
-            out << YAML::EndSeq;
-            out << YAML::EndMap;
+            sr.EndSequence();
+            sr.EndMap();
         }
-        out << YAML::EndSeq;
+        sr.EndSequence();
 
-        out << YAML::EndMap; // AnimatorController2D
-        out << YAML::EndMap; // root
+        sr.EndMap(); // AnimatorController2D
+        sr.EndMap(); // root
 
-        std::ofstream file(filepath);
-        if (!file.is_open())
+        if (filepath.has_parent_path())
         {
-            LOG_ERROR("[AnimCtrl2D] Failed to open file for writing: {}", filepath.string());
-            return false;
+            std::error_code ec;
+            std::filesystem::create_directories(filepath.parent_path(), ec);
         }
 
-        file << out.c_str();
+        sr.Serialize();
         SetDirtyFlag(false);
         LOG_INFO("[AnimCtrl2D] Serialized to {}", filepath.string());
         return true;
@@ -179,24 +174,13 @@ namespace ignite
     // -----------------------------------------------------------------------
     Ref<AnimatorController2D> AnimatorController2D::Deserialize(const std::filesystem::path &filepath)
     {
-        if (!std::filesystem::exists(filepath))
+        const JsonNode root = Serializer::Deserialize(filepath);
+        if (!root)
         {
-            LOG_ERROR("[AnimCtrl2D] File does not exist: {}", filepath.string());
             return nullptr;
         }
 
-        YAML::Node root;
-        try
-        {
-            root = YAML::LoadFile(filepath.string());
-        }
-        catch (const YAML::Exception &e)
-        {
-            LOG_ERROR("[AnimCtrl2D] YAML parse error: {}", e.what());
-            return nullptr;
-        }
-
-        YAML::Node node = root["AnimatorController2D"];
+        const JsonNode node = root["AnimatorController2D"];
         if (!node)
             return nullptr;
 
@@ -205,9 +189,9 @@ namespace ignite
         if (auto n = node["DefaultState"]) ctrl->defaultState = n.as<std::string>();
 
         // States
-        if (YAML::Node statesNode = node["States"]; statesNode && statesNode.IsSequence())
+        if (const JsonNode statesNode = node["States"]; statesNode && statesNode.IsSequence())
         {
-            for (const auto &sn : statesNode)
+            for (const JsonNode &sn : statesNode)
             {
                 AnimState2D &s = ctrl->states.emplace_back();
                 if (auto n = sn["Name"])       s.name       = n.as<std::string>();
@@ -218,9 +202,9 @@ namespace ignite
         }
 
         // Params
-        if (YAML::Node paramsNode = node["Params"]; paramsNode && paramsNode.IsSequence())
+        if (const JsonNode paramsNode = node["Params"]; paramsNode && paramsNode.IsSequence())
         {
-            for (const auto &pn : paramsNode)
+            for (const JsonNode &pn : paramsNode)
             {
                 AnimParam p;
                 if (auto n = pn["Name"]) p.name = n.as<std::string>();
@@ -241,9 +225,9 @@ namespace ignite
         }
 
         // Transitions
-        if (YAML::Node transNode = node["Transitions"]; transNode && transNode.IsSequence())
+        if (const JsonNode transNode = node["Transitions"]; transNode && transNode.IsSequence())
         {
-            for (const auto &tn : transNode)
+            for (const JsonNode &tn : transNode)
             {
                 AnimTransition tr;
                 if (auto n = tn["From"])        tr.fromState    = n.as<std::string>();
@@ -251,9 +235,9 @@ namespace ignite
                 if (auto n = tn["HasExitTime"]) tr.hasExitTime  = n.as<bool>();
                 if (auto n = tn["ExitTime"])    tr.exitTime     = n.as<float>();
 
-                if (YAML::Node condsNode = tn["Conditions"]; condsNode && condsNode.IsSequence())
+                if (const JsonNode condsNode = tn["Conditions"]; condsNode && condsNode.IsSequence())
                 {
-                    for (const auto &cn : condsNode)
+                    for (const JsonNode &cn : condsNode)
                     {
                         AnimCondition cond;
                         if (auto n = cn["Param"]) cond.paramName = n.as<std::string>();
@@ -276,8 +260,7 @@ namespace ignite
                             }
                             else
                             {
-                                // fallback: try float
-                                try { cond.floatThreshold = n.as<float>(); } catch (...) {}
+                                cond.floatThreshold = n.as<float>(0.0f);
                             }
                         }
 

@@ -13,11 +13,7 @@
 #include "ignite/core/logger.hpp"
 
 #include "ignite/core/profiler/profiler.hpp"
-
-#pragma warning(push)
-#pragma warning(disable : 4275 4251)
-#include <yaml-cpp/yaml.h>
-#pragma warning(pop)
+#include "ignite/serializer/serializer.hpp"
 
 #include <glm/gtx/quaternion.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -151,156 +147,145 @@ namespace ignite
 
     bool AnimatorController::Serialize(const std::filesystem::path &filepath)
     {
-        YAML::Emitter out;
-        out << YAML::BeginMap;
-        out << YAML::Key << "AnimatorController" << YAML::Value << YAML::BeginMap;
-        out << YAML::Key << "DefaultState" << YAML::Value << defaultState;
-        out << YAML::Key << "SkeletonHandle" << YAML::Value << static_cast<uint64_t>(GetSkeletonHandle());
+        Serializer sr(filepath);
+        sr.BeginMap();
+        sr.BeginMap("AnimatorController");
+        sr.AddKeyValue("DefaultState", defaultState);
+        sr.AddKeyValue("SkeletonHandle", static_cast<uint64_t>(GetSkeletonHandle()));
 
-        out << YAML::Key << "States" << YAML::Value << YAML::BeginSeq;
+        sr.BeginSequence("States");
         for (const auto &[name, state] : states)
         {
-            out << YAML::BeginMap;
-            out << YAML::Key << "Name" << YAML::Value << name;
-            out << YAML::Key << "MotionType" << YAML::Value << (state.GetMotionType() == AnimState::MotionType::BlendSpace ? "BlendSpace" : "SkeletalAnimation");
-            out << YAML::Key << "MotionHandle" << YAML::Value << static_cast<uint64_t>(state.GetMotionHandle());
+            sr.BeginMap();
+            sr.AddKeyValue("Name", name);
+            sr.AddKeyValue("MotionType", std::string(state.GetMotionType() == AnimState::MotionType::BlendSpace ? "BlendSpace" : "SkeletalAnimation"));
+            sr.AddKeyValue("MotionHandle", static_cast<uint64_t>(state.GetMotionHandle()));
             // Keep this field for older tools which only understand clipstate.
-            out << YAML::Key << "AnimHandle" << YAML::Value << static_cast<uint64_t>(state.GetAnimationAssetHandle());
-            out << YAML::Key << "EditorPos" << YAML::Value << YAML::Flow << YAML::BeginSeq << state.editorPos.x << state.editorPos.y << YAML::EndSeq;
-            out << YAML::EndMap;
+            sr.AddKeyValue("AnimHandle", static_cast<uint64_t>(state.GetAnimationAssetHandle()));
+            sr.AddKeyValue("EditorPos", state.editorPos);
+            sr.EndMap();
         }
-        out << YAML::EndSeq;
+        sr.EndSequence();
 
-        out << YAML::Key << "Params" << YAML::Value << YAML::BeginSeq;
+        sr.BeginSequence("Params");
         for (const auto &[name, param] : params)
         {
-            out << YAML::BeginMap;
-            out << YAML::Key << "Name" << YAML::Value << name;
-            out << YAML::Key << "Type" << YAML::Value << anim_utils::ParamTypeToStr(param.type);
+            sr.BeginMap();
+            sr.AddKeyValue("Name", name);
+            sr.AddKeyValue("Type", anim_utils::ParamTypeToStr(param.type));
             switch (param.type)
             {
-                case AnimParam::Type::Float: out << YAML::Key << "Value" << YAML::Value << param.floatVal; break;
-                case AnimParam::Type::Int: out << YAML::Key << "Value" << YAML::Value << param.intVal; break;
-                case AnimParam::Type::Bool: out << YAML::Key << "Value" << YAML::Value << param.boolVal; break;
-                case AnimParam::Type::String: out << YAML::Key << "Value" << YAML::Value << param.strVal; break;
+                case AnimParam::Type::Float: sr.AddKeyValue("Value", param.floatVal); break;
+                case AnimParam::Type::Int: sr.AddKeyValue("Value", param.intVal); break;
+                case AnimParam::Type::Bool: sr.AddKeyValue("Value", param.boolVal); break;
+                case AnimParam::Type::String: sr.AddKeyValue("Value", param.strVal); break;
                 default: break;
             }
-            out << YAML::EndMap;
+            sr.EndMap();
         }
-        out << YAML::EndSeq;
+        sr.EndSequence();
 
-        out << YAML::Key << "Transitions" << YAML::Value << YAML::BeginSeq;
+        sr.BeginSequence("Transitions");
         for (const auto &tr : transitions)
         {
-            out << YAML::BeginMap;
-            out << YAML::Key << "From" << YAML::Value << tr.fromState;
-            out << YAML::Key << "To" << YAML::Value << tr.toState;
-            out << YAML::Key << "HasExitTime" << YAML::Value << tr.hasExitTime;
-            out << YAML::Key << "ExitTime" << YAML::Value << tr.exitTime;
-            out << YAML::Key << "TransitionDuration" << YAML::Value << tr.transitionDuration;
-            out << YAML::Key << "AllowSelfTransition" << YAML::Value << tr.allowSelfTransition;
+            sr.BeginMap();
+            sr.AddKeyValue("From", tr.fromState);
+            sr.AddKeyValue("To", tr.toState);
+            sr.AddKeyValue("HasExitTime", tr.hasExitTime);
+            sr.AddKeyValue("ExitTime", tr.exitTime);
+            sr.AddKeyValue("TransitionDuration", tr.transitionDuration);
+            sr.AddKeyValue("AllowSelfTransition", tr.allowSelfTransition);
 
-            out << YAML::Key << "Conditions" << YAML::Value << YAML::BeginSeq;
+            sr.BeginSequence("Conditions");
             for (const auto &cond : tr.conditions)
             {
-                out << YAML::BeginMap;
-                out << YAML::Key << "Param" << YAML::Value << cond.paramName;
-                out << YAML::Key << "Op" << YAML::Value << anim_utils::OpToStr(cond.op);
+                sr.BeginMap();
+                sr.AddKeyValue("Param", cond.paramName);
+                sr.AddKeyValue("Op", anim_utils::OpToStr(cond.op));
 
                 const AnimParam *param = GetParam(cond.paramName);
                 if (param)
                 {
                     switch (param->type)
                     {
-                        case AnimParam::Type::Float: out << YAML::Key << "Threshold" << YAML::Value << cond.floatThreshold; break;
-                        case AnimParam::Type::Int: out << YAML::Key << "Threshold" << YAML::Value << cond.intThreshold; break;
-                        case AnimParam::Type::Bool: out << YAML::Key << "Threshold" << YAML::Value << cond.boolThreshold; break;
-                        case AnimParam::Type::String: out << YAML::Key << "Threshold" << YAML::Value << cond.strThreshold; break;
+                        case AnimParam::Type::Float: sr.AddKeyValue("Threshold", cond.floatThreshold); break;
+                        case AnimParam::Type::Int: sr.AddKeyValue("Threshold", cond.intThreshold); break;
+                        case AnimParam::Type::Bool: sr.AddKeyValue("Threshold", cond.boolThreshold); break;
+                        case AnimParam::Type::String: sr.AddKeyValue("Threshold", cond.strThreshold); break;
                         default: break;
                     }
                 }
                 else
                 {
-                    out << YAML::Key << "Threshold" << YAML::Value << cond.floatThreshold;
+                    sr.AddKeyValue("Threshold", cond.floatThreshold);
                 }
 
-                out << YAML::EndMap;
+                sr.EndMap();
             }
-            out << YAML::EndSeq;
-            out << YAML::EndMap;
+            sr.EndSequence();
+            sr.EndMap();
         }
-        out << YAML::EndSeq;
+        sr.EndSequence();
 
-        out << YAML::Key << "Layers" << YAML::Value << YAML::BeginSeq;
+        sr.BeginSequence("Layers");
         for (const auto &layer : layers)
         {
-            out << YAML::BeginMap;
-            out << YAML::Key << "Name" << YAML::Value << layer.name;
-            out << YAML::Key << "ClipHandle" << YAML::Value << static_cast<uint64_t>(layer.clipHandle);
-            out << YAML::Key << "Weight" << YAML::Value << layer.weight;
-            out << YAML::Key << "BlendMode" << YAML::Value << static_cast<int>(layer.blendMode);
-            out << YAML::Key << "Loop" << YAML::Value << layer.loop;
-            out << YAML::Key << "Enabled" << YAML::Value << layer.enabled;
+            sr.BeginMap();
+            sr.AddKeyValue("Name", layer.name);
+            sr.AddKeyValue("ClipHandle", static_cast<uint64_t>(layer.clipHandle));
+            sr.AddKeyValue("Weight", layer.weight);
+            sr.AddKeyValue("BlendMode", static_cast<int>(layer.blendMode));
+            sr.AddKeyValue("Loop", layer.loop);
+            sr.AddKeyValue("Enabled", layer.enabled);
             if (!layer.maskedJoints.empty())
             {
-                out << YAML::Key << "MaskedJoints" << YAML::Value << YAML::Flow << YAML::BeginSeq;
+                sr.BeginSequence("MaskedJoints");
                 for (int32_t j : layer.maskedJoints)
-                    out << j;
-                out << YAML::EndSeq;
+                    sr.AddValue(j);
+                sr.EndSequence();
             }
-            out << YAML::EndMap;
+            sr.EndMap();
         }
-        out << YAML::EndSeq;
+        sr.EndSequence();
 
-        out << YAML::EndMap;
-        out << YAML::EndMap;
+        sr.EndMap();
+        sr.EndMap();
 
-        std::ofstream file(filepath);
-        if (!file.is_open())
+        if (filepath.has_parent_path())
         {
-            LOG_ERROR("[AnimatorController] Failed to open file for writing: {}", filepath.string());
-            return false;
+            std::error_code ec;
+            std::filesystem::create_directories(filepath.parent_path(), ec);
         }
 
-        file << out.c_str();
+        sr.Serialize();
         SetDirtyFlag(false);
         return true;
     }
 
     Ref<AnimatorController> AnimatorController::Deserialize(const std::filesystem::path &filepath)
     {
-        if (!std::filesystem::exists(filepath))
+        const JsonNode root = Serializer::Deserialize(filepath);
+        if (!root)
         {
-            LOG_ERROR("[AnimatorController] File does not exists {}", filepath.string());
             return nullptr;
         }
 
-        YAML::Node root;
-        try
-        {
-            root = YAML::LoadFile(filepath.string());
-        }
-        catch (const YAML::Exception &e)
-        {
-            LOG_ERROR("[AnimatorController] YAML parse error: {}", e.what());
-            return nullptr;
-        }
-
-        YAML::Node node = root["AnimatorController"];
+        const JsonNode node = root["AnimatorController"];
         if (!node)
             return nullptr;
 
         auto assetManager = AssetManager::GetInstance();
+        (void)assetManager;
 
         auto ctrl = CreateRef<AnimatorController>();
         if (auto n = node["DefaultState"]) ctrl->defaultState = n.as<std::string>();
         if (auto n = node["SkeletonHandle"]) ctrl->m_SkeletonHandle = AssetHandle(n.as<uint64_t>());
 
-        if (YAML::Node statesNode = node["States"]; statesNode && statesNode.IsSequence())
+        if (const JsonNode statesNode = node["States"]; statesNode && statesNode.IsSequence())
         {
 			// Preallocate states vector to avoid multiple reallocations - destruction of AnimState objects can be expensive due to asset pin management.
             ctrl->states.reserve(statesNode.size());
-            for (const auto &sn : statesNode)
+            for (const JsonNode &sn : statesNode)
             {
                 AnimState state;
                 if (auto n = sn["Name"]) state.name = n.as<std::string>();
@@ -318,10 +303,10 @@ namespace ignite
             }
         }
 
-        if (YAML::Node paramsNode = node["Params"]; paramsNode && paramsNode.IsSequence())
+        if (const JsonNode paramsNode = node["Params"]; paramsNode && paramsNode.IsSequence())
         {
             ctrl->params.reserve(paramsNode.size());
-            for (const auto &pn : paramsNode)
+            for (const JsonNode &pn : paramsNode)
             {
                 AnimParam param;
                 if (auto n = pn["Name"]) param.name = n.as<std::string>();
@@ -342,9 +327,9 @@ namespace ignite
             }
         }
 
-        if (YAML::Node transitionsNode = node["Transitions"]; transitionsNode && transitionsNode.IsSequence())
+        if (const JsonNode transitionsNode = node["Transitions"]; transitionsNode && transitionsNode.IsSequence())
         {
-            for (const auto &tn : transitionsNode)
+            for (const JsonNode &tn : transitionsNode)
             {
                 AnimTransition tr;
                 if (auto n = tn["From"]) tr.fromState = n.as<std::string>();
@@ -354,9 +339,9 @@ namespace ignite
                 if (auto n = tn["TransitionDuration"]) tr.transitionDuration = n.as<float>();
                 if (auto n = tn["AllowSelfTransition"]) tr.allowSelfTransition = n.as<bool>();
 
-                if (YAML::Node condsNode = tn["Conditions"]; condsNode && condsNode.IsSequence())
+                if (const JsonNode condsNode = tn["Conditions"]; condsNode && condsNode.IsSequence())
                 {
-                    for (const auto &cn : condsNode)
+                    for (const JsonNode &cn : condsNode)
                     {
                         AnimCondition cond;
                         if (auto n = cn["Param"]) cond.paramName = n.as<std::string>();
@@ -378,7 +363,7 @@ namespace ignite
                             }
                             else
                             {
-                                try { cond.floatThreshold = n.as<float>(); } catch (...) {}
+                                cond.floatThreshold = n.as<float>(0.0f);
                             }
                         }
 
@@ -390,10 +375,10 @@ namespace ignite
             }
         }
 
-        if (YAML::Node layersNode = node["Layers"]; layersNode && layersNode.IsSequence())
+        if (const JsonNode layersNode = node["Layers"]; layersNode && layersNode.IsSequence())
         {
             ctrl->layers.reserve(layersNode.size());
-            for (const auto &ln : layersNode)
+            for (const JsonNode &ln : layersNode)
             {
                 AnimLayer layer;
                 if (auto n = ln["Name"]) layer.name = n.as<std::string>();
@@ -402,9 +387,9 @@ namespace ignite
                 if (auto n = ln["BlendMode"]) layer.blendMode = static_cast<AnimLayerBlendMode>(n.as<int>());
                 if (auto n = ln["Loop"]) layer.loop = n.as<bool>();
                 if (auto n = ln["Enabled"]) layer.enabled = n.as<bool>();
-                if (YAML::Node maskNode = ln["MaskedJoints"]; maskNode && maskNode.IsSequence())
+                if (const JsonNode maskNode = ln["MaskedJoints"]; maskNode && maskNode.IsSequence())
                 {
-                    for (const auto &jn : maskNode)
+                    for (const JsonNode &jn : maskNode)
                         layer.maskedJoints.push_back(jn.as<int32_t>());
                 }
                 ctrl->layers.push_back(std::move(layer));

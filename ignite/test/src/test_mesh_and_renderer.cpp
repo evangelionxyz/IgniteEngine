@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+#include "shared_test_project.hpp"
 #include <gtest/gtest.h>
 
 #include "ignite/core/agent_controller.hpp"
@@ -483,16 +484,14 @@ TEST(RendererShadowAndCamera, AsyncFontLoadingOnAssetWorker)
 
 TEST(RendererShadowAndCamera, SceneReadinessBlocksPlayUntilRelatedAssetsReady)
 {
-    const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteSceneReadinessTest";
+    const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+        ignite::test::RenderingAndGITestTag::Name, "IgniteSceneReadinessTest");
     std::error_code ec;
-    std::filesystem::remove_all(tempDir, ec);
     std::filesystem::create_directories(tempDir / "Assets", ec);
 
-    ProjectInfo info;
-    info.name = "SceneReadinessTest";
-    info.rootDirectory = tempDir;
-    info.filepath = tempDir / "SceneReadinessTest.ixproj";
-    Ref<Project> project = Project::Create(info);
+    Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+        ignite::test::RenderingAndGITestTag::Name,
+        ignite::test::RenderingAndGITestTag::GenerateCSharpProject);
     ASSERT_NE(project, nullptr);
 
     auto *assetManager = AssetManager::GetInstance();

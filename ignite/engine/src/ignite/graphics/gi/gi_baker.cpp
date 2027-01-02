@@ -54,7 +54,7 @@ namespace ignite
             AppendBytes(out, tag);
         }
 
-        // Quantize floating-point values to 1e-3 so YAML text roundtrips and -0.0f
+        // Quantize floating-point values to 1e-3 so JSON text roundtrips and -0.0f
         // never trigger spurious GI out-of-date invalidations after reopening a project.
         void AppendQuantizedFloat(std::vector<uint8_t> &out, float v)
         {

@@ -10,6 +10,7 @@
 #include "ignite/serializer/entity_serializer.hpp"
 #include "ignite/serializer/serializer.hpp"
 #include "ignite/physics/3d/jolt/jolt_physics.hpp"
+#include "shared_test_project.hpp"
 #include "ignite/core/vfs/vfs.hpp"
 #include "ignite/project/project.hpp"
 
@@ -17,22 +18,11 @@ using namespace ignite;
 
 namespace
 {
-    Ref<Project> CreateM0TestProject(const std::string &name)
+    Ref<Project> CreateM0TestProject(const std::string &/*name*/)
     {
-        const std::filesystem::path root = vfs::GetExecutableDirectory() / "test-resources" / "temp" / name;
-        if (std::filesystem::exists(root))
-            std::filesystem::remove_all(root);
-        std::filesystem::create_directories(root);
-
-        ProjectInfo info;
-        info.name = name;
-        info.filepath = root / (name + ".ixproj");
-        info.rootDirectory = root;
-        info.assetDirectory = "Assets";
-        info.scriptsDirectory = "Scripts";
-        info.assetRegistryFilepath = "AssetRegistry.ixreg";
-        info.configuration = ProjectConfiguration::Release;
-        return Project::Create(info);
+        return ignite::test::SharedTestProjectManager::EnsureProject(
+            ignite::test::GameplayAndInputTestTag::Name,
+            ignite::test::GameplayAndInputTestTag::GenerateCSharpProject);
     }
 }
 
@@ -63,7 +53,6 @@ TEST(PieDeterminismAndLifecycleTests, IsRunningIncludesPausedAndStopCleansUp)
 
     scene.reset();
     project.reset();
-    Project::CloseActive();
 }
 
 TEST(PieDeterminismAndLifecycleTests, StepFrameAdvancesExactlyOneFrameWhilePaused)
@@ -92,7 +81,6 @@ TEST(PieDeterminismAndLifecycleTests, StepFrameAdvancesExactlyOneFrameWhilePause
     scene->OnStop();
     scene.reset();
     project.reset();
-    Project::CloseActive();
 }
 
 TEST(CharacterControllerTriggerAndQueryTests, InnerBodyTriggersSensorAndSpatialQueries)
@@ -195,5 +183,4 @@ TEST(AIPerceptionAndSchedulerTests, BehaviorTreePerceptionConfigRoundTripsAndNoi
     loaded.reset();
     scene.reset();
     project.reset();
-    Project::CloseActive();
 }

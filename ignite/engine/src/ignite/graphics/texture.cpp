@@ -5,6 +5,7 @@
 #include "texture.hpp"
 #include "texture_streamer.hpp"
 #include "bindless_system.hpp"
+#include "ignite/core/asset_header.hpp"
 #include "ignite/core/application.hpp"
 #include "ignite/core/device/device_manager.hpp"
 #include "ignite/core/profiler/profiler.hpp"
@@ -333,6 +334,66 @@ namespace ignite
         if (!std::filesystem::exists(filepath))
         {
             LOG_ERROR("[Texture] File does not found! {}", filepath.generic_string());
+            return;
+        }
+
+        if (IsIgniteBinaryFile(filepath))
+        {
+            IgniteAssetHeader hdr{};
+            IxTexMetadataHeader meta{};
+            std::vector<IxTexMipEntry> mipTable;
+            std::vector<MipLevelData> tailMips;
+            std::string ixErr;
+            if (!IxTexIO::ReadHeaderAndTail(filepath, hdr, meta, mipTable, tailMips, &ixErr))
+            {
+                LOG_ERROR("[Texture] Failed to load .ixtex '{}': {}", filepath.generic_string(), ixErr);
+                return;
+            }
+
+            if (hdr.assetHandle != 0)
+            {
+                handle = AssetHandle(hdr.assetHandle);
+            }
+
+            m_CreateInfo.width = meta.width;
+            m_CreateInfo.height = meta.height;
+            m_CreateInfo.depth = meta.depth > 0 ? meta.depth : 1u;
+            m_CreateInfo.mipLevels = meta.mipCount;
+            m_CreateInfo.arraySize = meta.arraySize;
+            m_CreateInfo.format = static_cast<nri::Format>(meta.nriFormat);
+            m_CreateInfo.dimension = static_cast<nri::TextureType>(meta.dimension);
+            m_CreateInfo.samplerAddressU = static_cast<nri::AddressMode>(meta.addressU);
+            m_CreateInfo.samplerAddressV = static_cast<nri::AddressMode>(meta.addressV);
+            m_CreateInfo.samplerAddressW = static_cast<nri::AddressMode>(meta.addressW);
+            m_CreateInfo.samplerLinearFiltering = (meta.filterLinear != 0);
+            m_CreateInfo.isCubeMap = (meta.isCubeMap != 0);
+            m_CreateInfo.flip = false; // Flip is baked at cook time
+
+            m_Usage = static_cast<TextureUsage>(meta.usage);
+            m_IxTexMipTable = std::move(mipTable);
+            m_TailMipOffset = meta.tailMipOffset;
+            m_StreamingEnabled = (meta.tailMipOffset > 0);
+            m_HasIxTexBacking = (meta.tailMipOffset > 0);
+            m_ResidentMipOffset = meta.tailMipOffset;
+            m_DesiredMipOffset = meta.tailMipOffset;
+            m_HandleBaseMip = meta.tailMipOffset;
+
+            m_PreparedMipChain = std::move(tailMips);
+            m_UploadDataPrepared = !m_PreparedMipChain.empty();
+            m_EstimatedGPUBytes = CalculateEstimatedGPUBytes(m_ResidentMipOffset);
+
+            if (!m_CreateInfo.deferGpuCreate)
+            {
+                CreateTextureHandle();
+                SetData(cmd, 0, 0);
+                m_Ready = true;
+            }
+            return;
+        }
+
+        if (texture_utils::ToLowerCopy(filepath.extension().string()) == ".ixtex")
+        {
+            LOG_ERROR("[Texture] Invalid .ixtex file (missing 'IGNA' header): '{}'", filepath.generic_string());
             return;
         }
 
@@ -1165,7 +1226,7 @@ namespace ignite
                 m_BindlessIndex = BindlessSystem::RegisterTexture(m_ShaderResourceView);
             }
 
-            if (m_HasDDSBacking && m_HandleBaseMip == m_TailMipOffset && !m_TailHandle && m_ShaderResourceView)
+            if (HasStreamingBacking() && m_HandleBaseMip == m_TailMipOffset && !m_TailHandle && m_ShaderResourceView)
             {
                 m_TailHandle = m_Handle;
                 m_TailSRV = m_ShaderResourceView;
@@ -2863,7 +2924,7 @@ namespace ignite
 
     bool Texture::BeginAsyncMipPromotion(const Ref<Texture> &self, uint32_t targetMip)
     {
-        if (!m_HasDDSBacking || m_Filepath.empty() || !self)
+        if (!HasStreamingBacking() || m_Filepath.empty() || !self)
             return false;
 
         const uint32_t totalMips = std::max(1u, m_CreateInfo.mipLevels);
@@ -2879,8 +2940,36 @@ namespace ignite
 
         WeakRef<Texture> weakSelf = self;
         const std::filesystem::path filepath = m_Filepath;
-        const DDSHeaderInfo ddsInfo = m_DDSInfo;
         const uint32_t mipCount = totalMips - clamped;
+
+        if (m_HasIxTexBacking)
+        {
+            const std::vector<IxTexMipEntry> mipTable = m_IxTexMipTable;
+            WorkerManager::Get().GetIOPool().Enqueue(std::function<void()>([weakSelf, filepath, mipTable, clamped, mipCount]()
+            {
+                Ref<Texture> tex = weakSelf.lock();
+                if (!tex)
+                    return;
+
+                std::vector<MipLevelData> loadedMips;
+                if (IxTexIO::ReadMipRange(filepath, mipTable, clamped, mipCount, loadedMips) && !loadedMips.empty())
+                {
+                    {
+                        std::lock_guard<std::mutex> lock(tex->m_StreamingMipMutex);
+                        tex->m_PendingStreamTargetMip = clamped;
+                        tex->m_PendingStreamMips = std::move(loadedMips);
+                    }
+                    tex->m_StreamingState.store(TextureStreamingState::ReadyToUpload, std::memory_order_release);
+                }
+                else
+                {
+                    tex->m_StreamingState.store(TextureStreamingState::Idle, std::memory_order_release);
+                }
+            }));
+            return true;
+        }
+
+        const DDSHeaderInfo ddsInfo = m_DDSInfo;
         const bool flipVertical = m_CreateInfo.flip;
         const nri::Format format = m_CreateInfo.format;
 
@@ -2928,7 +3017,7 @@ namespace ignite
 
         auto *dm = DeviceManager::GetInstance();
         nri::Device *device = dm ? dm->GetDevice() : nullptr;
-        if (!cmd || !device || mips.empty() || !m_HasDDSBacking)
+        if (!cmd || !device || mips.empty() || !HasStreamingBacking())
         {
             std::vector<MipLevelData>().swap(mips);
             m_StreamingState.store(TextureStreamingState::Idle, std::memory_order_release);
@@ -3146,7 +3235,7 @@ namespace ignite
 
     bool Texture::DemoteToTail()
     {
-        if (!m_HasDDSBacking || !m_TailHandle || !m_TailSRV)
+        if (!HasStreamingBacking() || !m_TailHandle || !m_TailSRV)
             return false;
 
         if (m_StreamingState.load(std::memory_order_acquire) == TextureStreamingState::Uploading)
@@ -3194,7 +3283,7 @@ namespace ignite
         const uint32_t clamped = std::min(newMipOffset, std::min(m_TailMipOffset, totalMips - 1u));
         const uint64_t newBytes = CalculateEstimatedGPUBytes(clamped);
 
-        if (m_HasDDSBacking && m_TailHandle && m_TailSRV)
+        if (HasStreamingBacking() && m_TailHandle && m_TailSRV)
         {
             if (clamped >= m_TailMipOffset)
                 return DemoteToTail();

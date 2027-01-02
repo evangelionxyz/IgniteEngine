@@ -4,10 +4,9 @@
 #include "sound_cue.hpp"
 #include "audio_mixer.hpp"
 #include "ignite/asset/asset_manager.hpp"
+#include "ignite/serializer/serializer.hpp"
 
-#include <yaml-cpp/yaml.h>
 #include <algorithm>
-#include <fstream>
 #include <numeric>
 
 namespace ignite
@@ -255,60 +254,53 @@ namespace ignite
 
     bool SoundCue::Serialize(const std::filesystem::path &filepath)
     {
-        YAML::Emitter out;
-        out << YAML::BeginMap;
-        out << YAML::Key << "SoundCue" << YAML::Value << YAML::BeginMap;
-        out << YAML::Key << "PlayMode" << YAML::Value << static_cast<int>(playMode);
-        out << YAML::Key << "MixerBus" << YAML::Value << mixerBus;
-        out << YAML::Key << "VolumeMin" << YAML::Value << volumeMin;
-        out << YAML::Key << "VolumeMax" << YAML::Value << volumeMax;
-        out << YAML::Key << "PitchMin" << YAML::Value << pitchMin;
-        out << YAML::Key << "PitchMax" << YAML::Value << pitchMax;
-        out << YAML::Key << "Cooldown" << YAML::Value << cooldownSeconds;
-        out << YAML::Key << "MaxConcurrency" << YAML::Value << maxConcurrency;
-        out << YAML::Key << "Spatial" << YAML::Value << spatial;
-        out << YAML::Key << "MinDistance" << YAML::Value << minDistance;
-        out << YAML::Key << "MaxDistance" << YAML::Value << maxDistance;
+        Serializer sr(filepath);
+        sr.BeginMap();
+        sr.BeginMap("SoundCue");
+        sr.AddKeyValue("PlayMode", static_cast<int>(playMode));
+        sr.AddKeyValue("MixerBus", mixerBus);
+        sr.AddKeyValue("VolumeMin", volumeMin);
+        sr.AddKeyValue("VolumeMax", volumeMax);
+        sr.AddKeyValue("PitchMin", pitchMin);
+        sr.AddKeyValue("PitchMax", pitchMax);
+        sr.AddKeyValue("Cooldown", cooldownSeconds);
+        sr.AddKeyValue("MaxConcurrency", maxConcurrency);
+        sr.AddKeyValue("Spatial", spatial);
+        sr.AddKeyValue("MinDistance", minDistance);
+        sr.AddKeyValue("MaxDistance", maxDistance);
 
-        out << YAML::Key << "Entries" << YAML::Value << YAML::BeginSeq;
+        sr.BeginSequence("Entries");
         for (const auto &e : entries)
         {
-            out << YAML::BeginMap;
-            out << YAML::Key << "AudioHandle" << YAML::Value << static_cast<uint64_t>(e.audioHandle);
-            out << YAML::Key << "Weight" << YAML::Value << e.weight;
-            out << YAML::Key << "VolumeScale" << YAML::Value << e.volumeScale;
-            out << YAML::Key << "PitchScale" << YAML::Value << e.pitchScale;
-            out << YAML::EndMap;
+            sr.BeginMap();
+            sr.AddKeyValue("AudioHandle", static_cast<uint64_t>(e.audioHandle));
+            sr.AddKeyValue("Weight", e.weight);
+            sr.AddKeyValue("VolumeScale", e.volumeScale);
+            sr.AddKeyValue("PitchScale", e.pitchScale);
+            sr.EndMap();
         }
-        out << YAML::EndSeq;
-        out << YAML::EndMap;
-        out << YAML::EndMap;
+        sr.EndSequence();
+        sr.EndMap();
+        sr.EndMap();
 
-        std::ofstream fout(filepath);
-        if (!fout.is_open())
-            return false;
-        fout << out.c_str();
+        if (filepath.has_parent_path())
+        {
+            std::error_code ec;
+            std::filesystem::create_directories(filepath.parent_path(), ec);
+        }
+
+        sr.Serialize();
         SetDirtyFlag(false);
         return true;
     }
 
     Ref<SoundCue> SoundCue::Deserialize(const std::filesystem::path &filepath)
     {
-        std::error_code ec;
-        if (!std::filesystem::exists(filepath, ec))
+        const JsonNode root = Serializer::Deserialize(filepath);
+        if (!root)
             return nullptr;
 
-        YAML::Node root;
-        try
-        {
-            root = YAML::LoadFile(filepath.string());
-        }
-        catch (...)
-        {
-            return nullptr;
-        }
-
-        const YAML::Node node = root["SoundCue"];
+        const JsonNode node = root["SoundCue"];
         if (!node)
             return nullptr;
 
@@ -325,9 +317,9 @@ namespace ignite
         if (node["MinDistance"])    cue->minDistance = node["MinDistance"].as<float>();
         if (node["MaxDistance"])    cue->maxDistance = node["MaxDistance"].as<float>();
 
-        if (const YAML::Node list = node["Entries"]; list && list.IsSequence())
+        if (const JsonNode list = node["Entries"]; list && list.IsSequence())
         {
-            for (const auto &item : list)
+            for (const JsonNode &item : list)
             {
                 SoundCueEntry e;
                 if (item["AudioHandle"]) e.audioHandle = AssetHandle(item["AudioHandle"].as<uint64_t>());

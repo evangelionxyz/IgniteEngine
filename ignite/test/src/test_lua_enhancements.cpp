@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+#include "shared_test_project.hpp"
 #include <gtest/gtest.h>
 
 #include "ignite/scripting/lua/lua_script_runtime.hpp"
@@ -205,11 +206,10 @@ TEST(LuaEnhancements, SnippetCapturesErrorsSafely)
 
 TEST(LuaEnhancements, PhysicsJointAndParticleSystemBindingsAndNetStats)
 {
-    ProjectInfo pInfo;
-    pInfo.name = "LuaJointTestProj";
-    pInfo.filepath = std::filesystem::temp_directory_path() / "LuaJointTestProj.ixproj";
-    pInfo.rootDirectory = std::filesystem::temp_directory_path();
-    Ref<Project> project = Project::Create(pInfo);
+    Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+        ignite::test::ScriptingTestTag::Name,
+        ignite::test::ScriptingTestTag::GenerateCSharpProject,
+        false);
     Scene scene(project.get());
     lua::ScriptRuntime runtime(&scene);
 

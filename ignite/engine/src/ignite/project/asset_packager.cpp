@@ -8,6 +8,7 @@
 #include "ignite/core/device/device_manager.hpp"
 #include "ignite/core/logger.hpp"
 #include "ignite/core/vfs/pack_file_system.hpp"
+#include "ignite/graphics/ixtex_format.hpp"
 #include "ignite/graphics/shader.hpp"
 
 #include <zlib.h>
@@ -32,7 +33,7 @@ namespace ignite
         bool IsAlreadyCompressedExtension(const std::string &ext)
         {
             static const std::unordered_set<std::string> kExts = {
-                ".png", ".jpg", ".jpeg", ".ogg", ".mp3", ".zip", ".bank", ".webp", ".mp4", ".ktx2"
+                ".png", ".jpg", ".jpeg", ".ogg", ".mp3", ".zip", ".bank", ".webp", ".mp4", ".ktx2", ".ixtex"
             };
             return kExts.contains(ext);
         }
@@ -169,6 +170,16 @@ namespace ignite
                 continue;
             }
 
+            const std::string srcExt = Lower(src.diskPath.extension().string());
+            if (srcExt == ".ixtex")
+            {
+                std::string stripErr;
+                if (!IxTexIO::StripEditorFooterInMemory(raw, &stripErr))
+                {
+                    result.warnings.push_back("Could not strip editor footer from '" + src.diskPath.string() + "': " + stripErr);
+                }
+            }
+
             vfs::PackEntry e;
             e.path = src.virtualPath;
             e.assetHandle = src.assetHandle;
@@ -181,7 +192,7 @@ namespace ignite
             e.compression = vfs::PackCompression::None;
 
             const bool tryCompress = config.compress && raw.size() > 64 &&
-                !IsAlreadyCompressedExtension(Lower(src.diskPath.extension().string()));
+                !IsAlreadyCompressedExtension(srcExt);
             if (tryCompress)
             {
                 uLongf bound = compressBound(static_cast<uLong>(raw.size()));

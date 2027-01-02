@@ -8,6 +8,7 @@
 
 #include "ignite/core/logger.hpp"
 
+#include "test_paths.hpp"
 #include <gtest/gtest.h>
 #include <vector>
 #include <string>
@@ -253,21 +254,21 @@ TEST(AssetManager, OwnsRegistryMetadata)
 // Phase 3: Serialization FFI Tests (serde & bincode)
 // -------------------------------------------------
 
-TEST(RustInterop, Phase3YamlSerialization)
+TEST(RustInterop, Phase3JsonSerialization)
 {
     const uint64_t handle = 0x555544443333ULL;
     const char* path = "Assets/Scenes/Level1.ixscene";
 
-    char yamlBuf[256] = {0};
-    IgniteResult serRes = ::ignite::rust::Serial::SerializeMetadataYaml(handle, path, Ignite_AssetType::Scene, yamlBuf, sizeof(yamlBuf));
+    char jsonBuf[256] = {0};
+    IgniteResult serRes = ::ignite::rust::Serial::SerializeMetadataJson(handle, path, Ignite_AssetType::Scene, jsonBuf, sizeof(jsonBuf));
     EXPECT_EQ(serRes, IgniteResult_Ok);
-    EXPECT_NE(strstr(yamlBuf, "filepath"), nullptr);
-    EXPECT_NE(strstr(yamlBuf, "Scene"), nullptr);
+    EXPECT_NE(strstr(jsonBuf, "filepath"), nullptr);
+    EXPECT_NE(strstr(jsonBuf, "Scene"), nullptr);
 
-    // Deserialize back from YAML
+    // Deserialize back from JSON
     char outPathBuf[256] = {0};
     Ignite_AssetType outType = Ignite_AssetType::Invalid;
-    IgniteResult deserRes = ::ignite::rust::Serial::DeserializeMetadataYaml(yamlBuf, outPathBuf, sizeof(outPathBuf), &outType);
+    IgniteResult deserRes = ::ignite::rust::Serial::DeserializeMetadataJson(jsonBuf, outPathBuf, sizeof(outPathBuf), &outType);
     EXPECT_EQ(deserRes, IgniteResult_Ok);
     EXPECT_STREQ(outPathBuf, path);
     EXPECT_EQ(outType, Ignite_AssetType::Scene);
@@ -339,7 +340,8 @@ static void MockMochiSharpScriptTick(float dt)
 TEST(RustInterop, Phase5ProjectAndScriptingBridge)
 {
     // Test Rust Project Creation FFI
-    uint64_t projHandle = ::ignite::rust::Project::Create("DemoProject", "D:/Projects/Demo");
+    const std::string demoDir = ignite::test::MakeTempDir("RustDemoProject").generic_string();
+    uint64_t projHandle = ::ignite::rust::Project::Create("DemoProject", demoDir.c_str());
     EXPECT_NE(projHandle, 0u);
 
     char projName[64] = {0};
@@ -364,20 +366,9 @@ TEST(RustInterop, Phase5ProjectAndScriptingBridge)
 
 TEST(RustInterop, Phase3SceneJsonSerialization)
 {
-    // Locate Test_Scene.ixscene
-    std::filesystem::path scenePath = "test-resources/Test_Scene.ixscene";
-    if (!std::filesystem::exists(scenePath))
-    {
-        scenePath = "ignite/test/test-resources/Test_Scene.ixscene";
-    }
-    if (!std::filesystem::exists(scenePath))
-    {
-        scenePath = "../../ignite/test/test-resources/Test_Scene.ixscene";
-    }
-    if (!std::filesystem::exists(scenePath))
-    {
-        GTEST_SKIP() << "Test_Scene.ixscene not found";
-    }
+    // Locate Test_Scene.ixscene in CoreFixtures
+    const std::filesystem::path scenePath = ignite::test::CoreFixture("Test_Scene.ixscene");
+    IGNITE_REQUIRE_TEST_PATH(scenePath);
 
     // 1. Load scene using Rust serde_json FFI
     uint64_t sceneHandle = ::ignite::rust::Serial::LoadSceneFile(scenePath.string().c_str());
@@ -391,11 +382,7 @@ TEST(RustInterop, Phase3SceneJsonSerialization)
     EXPECT_EQ(entityCount, 20u);
 
     // 3. Test roundtrip saving to temp directory
-    std::filesystem::path tempOutDir = "test-resources/temp";
-    if (!std::filesystem::exists(tempOutDir))
-    {
-        std::filesystem::create_directories(tempOutDir);
-    }
+    const std::filesystem::path tempOutDir = ignite::test::MakeTempDir("RustSceneJsonOut");
     std::filesystem::path tempOutPath = tempOutDir / "Test_Scene_RustOut.ixscene";
     IgniteResult saveRes = ::ignite::rust::Serial::SaveSceneFile(sceneHandle, tempOutPath.string().c_str());
     EXPECT_EQ(saveRes, IgniteResult_Ok);
@@ -422,11 +409,7 @@ TEST(RustInterop, Phase3SceneJsonSerialization)
 
 TEST(RustInterop, Phase3ProjectJsonSerialization)
 {
-    std::filesystem::path tempOutDir = "test-resources/temp";
-    if (!std::filesystem::exists(tempOutDir))
-    {
-        std::filesystem::create_directories(tempOutDir);
-    }
+    const std::filesystem::path tempOutDir = ignite::test::MakeTempDir("RustProjectJsonOut");
 
     std::filesystem::path projPath = tempOutDir / "SampleTestProject.ixproj";
     {

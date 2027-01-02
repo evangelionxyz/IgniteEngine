@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+#include "shared_test_project.hpp"
 #include "ignite/core/types.hpp"
 #include "ignite/project/input_mapping.hpp"
 #include "ignite/core/input/input_system.hpp"
@@ -36,11 +37,7 @@ using namespace ignite;
 // -------------------------------------------------
 TEST(BlendSpace, 2DEvaluationAndSerialization)
 {
-    std::filesystem::path filepath = "test-resources/temp/test_blendspace.bs2d";
-    if (!std::filesystem::exists(filepath.parent_path()))
-    {
-        std::filesystem::create_directories(filepath.parent_path());
-    }
+    std::filesystem::path filepath = ignite::test::MakeTempDir("BlendSpaceTest") / "test_blendspace.bs2d";
 
     Ref<BlendSpace> bs = BlendSpace::Create();
     bs->axisXName = "Direction";
@@ -185,11 +182,7 @@ TEST(AnimatorController, BlendSpaceParameterEvaluation)
 
 TEST(AnimationMontage, NotifyCallbackSerializationAndCompat)
 {
-    std::filesystem::path filepath = "test-resources/temp/test_montage_v2.montage";
-    if (!std::filesystem::exists(filepath.parent_path()))
-    {
-        std::filesystem::create_directories(filepath.parent_path());
-    }
+    std::filesystem::path filepath = ignite::test::MakeTempDir("MontageTest") / "test_montage_v2.montage";
 
     Ref<AnimationMontage> montage = CreateRef<AnimationMontage>();
     montage->name = "ComboAttackMontage";
@@ -252,7 +245,7 @@ TEST(AnimationMontage, NotifyCallbackTimestepTrigger)
 
 TEST(InputSerializer, SerializeDeserialize)
 {
-    std::filesystem::path filepath = "test-resources/temp/test_input_system.json";
+    std::filesystem::path filepath = ignite::test::MakeTempDir("InputSerializerTest") / "test_input_system.json";
 
     if (!std::filesystem::exists(filepath.parent_path()))
     {
@@ -288,15 +281,7 @@ TEST(InputSerializer, SerializeDeserialize)
 // -------------------------------------------------
 TEST(EngineTests, ProjectCreation)
 {
-    std::filesystem::path testResourcesRoot = vfs::GetExecutableDirectory() / "test-resources";
-    std::filesystem::path projectDir = testResourcesRoot / "temp/ProjectCreation";
-
-    // Clean up any existing directory
-    if (std::filesystem::exists(projectDir))
-    {
-        std::filesystem::remove_all(projectDir.string());
-    }
-    std::filesystem::create_directories(projectDir);
+    std::filesystem::path projectDir = ignite::test::MakeTempDir("ProjectCreation");
 
     ProjectInfo info;
     info.name = "TestProject";
@@ -326,25 +311,9 @@ TEST(EngineTests, ProjectCreation)
 // -------------------------------------------------
 TEST(EngineTests, AssetManager)
 {
-    std::filesystem::path testResourcesRoot = vfs::GetExecutableDirectory() / "test-resources";
-    std::filesystem::path projectDir = testResourcesRoot / "temp/AssetManager";
-
-    if (std::filesystem::exists(projectDir))
-    {
-        std::filesystem::remove_all(projectDir.string());
-    }
-    std::filesystem::create_directories(projectDir);
-
-    ProjectInfo info;
-    info.name = "AssetManagerProject";
-    info.filepath = projectDir / "AssetManagerProject.ixproj";
-    info.rootDirectory = projectDir;
-    info.assetDirectory = "Assets";
-    info.scriptsDirectory = "Scripts";
-    info.assetRegistryFilepath = "AssetRegistry.ixreg";
-    info.configuration = ProjectConfiguration::Debug;
-
-    Ref<Project> project = Project::Create(info);
+    Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+        ignite::test::AssetAndSceneTestTag::Name,
+        ignite::test::AssetAndSceneTestTag::GenerateCSharpProject);
     ASSERT_NE(project, nullptr);
 
 	AssetManager *assetManager = AssetManager::GetInstance();
@@ -380,14 +349,7 @@ TEST(EngineTests, AssetManager)
 // -------------------------------------------------
 TEST(EngineTests, Serialization)
 {
-    std::filesystem::path testResourcesRoot = vfs::GetExecutableDirectory() / "test-resources";
-    std::filesystem::path projectDir = testResourcesRoot / "temp/SerializationProject";
-
-    if (std::filesystem::exists(projectDir))
-    {
-        std::filesystem::remove_all(projectDir.string());
-    }
-    std::filesystem::create_directories(projectDir);
+    std::filesystem::path projectDir = ignite::test::MakeTempDir("SerializationProject");
 
     ProjectInfo info;
     info.name = "SerializationProject";
@@ -397,6 +359,7 @@ TEST(EngineTests, Serialization)
     info.scriptsDirectory = "Scripts";
     info.assetRegistryFilepath = "AssetRegistry.ixreg";
     info.configuration = ProjectConfiguration::Release;
+    info.generateCSharpProject = false;
 
     Ref<Project> project = Project::Create(info);
     ASSERT_NE(project, nullptr);
@@ -421,14 +384,7 @@ TEST(EngineTests, Serialization)
 // -------------------------------------------------
 TEST(EngineTests, CSharpScripting)
 {
-    std::filesystem::path testResourcesRoot = vfs::GetExecutableDirectory() / "test-resources";
-    std::filesystem::path projectDir = testResourcesRoot / "temp/ScriptingProject";
-
-    if (std::filesystem::exists(projectDir))
-    {
-        std::filesystem::remove_all(projectDir.string());
-    }
-    std::filesystem::create_directories(projectDir);
+    std::filesystem::path projectDir = ignite::test::MakeTempDir("ScriptingProject");
 
     ProjectInfo info;
     info.name = "ScriptingProject";
@@ -441,6 +397,7 @@ TEST(EngineTests, CSharpScripting)
 
     Ref<Project> project = Project::Create(info);
     ASSERT_NE(project, nullptr);
+    Project::SetActive(project);
 
     // Initialize the C# script engine
     project->InitScriptEngine();
@@ -468,6 +425,8 @@ TEST(EngineTests, CSharpScripting)
     }
 
     EXPECT_TRUE(scriptEngine->IsReady());
+    project.reset();
+    Project::CloseActive();
 }
 
 // -------------------------------------------------
@@ -475,14 +434,7 @@ TEST(EngineTests, CSharpScripting)
 // -------------------------------------------------
 TEST(EngineTests, ActionInputSystem)
 {
-    std::filesystem::path testResourcesRoot = vfs::GetExecutableDirectory() / "test-resources";
-    std::filesystem::path projectDir = testResourcesRoot / "temp/ActionInputProject";
-
-    if (std::filesystem::exists(projectDir))
-    {
-        std::filesystem::remove_all(projectDir.string());
-    }
-    std::filesystem::create_directories(projectDir);
+    std::filesystem::path projectDir = ignite::test::MakeTempDir("ActionInputProject");
 
     ProjectInfo info;
     info.name = "ActionInputProject";
@@ -495,6 +447,7 @@ TEST(EngineTests, ActionInputSystem)
 
     Ref<Project> project = Project::Create(info);
     ASSERT_NE(project, nullptr);
+    Project::SetActive(project);
 
     // Create a new C# script ActionTest.cs
     std::filesystem::path scriptFilepath = project->GetScriptsDirectory() / "ActionTest.cs";
@@ -564,6 +517,10 @@ public class ActionTest : Entity
     // Release Key
     InputSystem::GetActiveSystem()->SetKey(Key::Space, false);
     EXPECT_FALSE(InputSystem::IsActionPressed("Jump"));
+
+    scriptInstance.reset();
+    project.reset();
+    Project::CloseActive();
 }
 
 // -------------------------------------------------
@@ -571,14 +528,7 @@ public class ActionTest : Entity
 // -------------------------------------------------
 TEST(EngineTests, AnimatorScriptingIntegration)
 {
-    std::filesystem::path testResourcesRoot = vfs::GetExecutableDirectory() / "test-resources";
-    std::filesystem::path projectDir = testResourcesRoot / "temp/AnimatorScriptProject";
-
-    if (std::filesystem::exists(projectDir))
-    {
-        std::filesystem::remove_all(projectDir.string());
-    }
-    std::filesystem::create_directories(projectDir);
+    std::filesystem::path projectDir = ignite::test::MakeTempDir("AnimatorScriptProject");
 
     ProjectInfo info;
     info.name = "AnimatorScriptProject";
@@ -591,6 +541,7 @@ TEST(EngineTests, AnimatorScriptingIntegration)
 
     Ref<Project> project = Project::Create(info);
     ASSERT_NE(project, nullptr);
+    Project::SetActive(project);
 
     // Create C# script AnimationTest.cs
     std::filesystem::path scriptFilepath = project->GetScriptsDirectory() / "AnimationTest.cs";
@@ -691,6 +642,11 @@ public class AnimationTest : Entity
     EXPECT_TRUE(isMoving->boolVal);
     EXPECT_EQ(stateIndex->intVal, 2);
     EXPECT_EQ(stateName->strVal, "Running");
+
+    scriptInstance.reset();
+    scene.reset();
+    project.reset();
+    Project::CloseActive();
 }
 
 // -------------------------------------------------
@@ -698,41 +654,10 @@ public class AnimationTest : Entity
 // -------------------------------------------------
 TEST(SceneTransition, BasicTransition)
 {
-    std::filesystem::path testResourcesRoot = vfs::GetExecutableDirectory() / "test-resources";
-    std::filesystem::path projectDir = testResourcesRoot / "temp/SceneTransitionBasic";
-
-    if (std::filesystem::exists(projectDir))
-    {
-        std::filesystem::remove_all(projectDir.string());
-    }
-    std::filesystem::create_directories(projectDir);
-
-    ProjectInfo info;
-    info.name = "SceneTransitionBasicProject";
-    info.filepath = projectDir / "SceneTransitionBasicProject.ixproj";
-    info.rootDirectory = projectDir;
-    info.assetDirectory = "Assets";
-    info.scriptsDirectory = "Scripts";
-    info.assetRegistryFilepath = "AssetRegistry.ixreg";
-    info.configuration = ProjectConfiguration::Debug;
-
-    Ref<Project> project = Project::Create(info);
+    Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+        ignite::test::AssetAndSceneTestTag::Name,
+        ignite::test::AssetAndSceneTestTag::GenerateCSharpProject);
     ASSERT_NE(project, nullptr);
-
-    project->InitScriptEngine();
-    auto scriptEngine = project->GetScriptEngine();
-    ASSERT_NE(scriptEngine, nullptr);
-    auto startTime = std::chrono::steady_clock::now();
-    while (!scriptEngine->IsReady())
-    {
-        Application::GetInstance()->ProcessMainThreadSubmissions();
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        if (std::chrono::steady_clock::now() - startTime > std::chrono::seconds(30))
-        {
-            break;
-        }
-    }
-    ASSERT_TRUE(scriptEngine->IsReady());
 
     AssetManager *assetManager = AssetManager::GetInstance();
     ASSERT_NE(assetManager, nullptr);
@@ -788,41 +713,10 @@ TEST(SceneTransition, BasicTransition)
 
 TEST(SceneTransition, SharedAssetRetained)
 {
-    std::filesystem::path testResourcesRoot = vfs::GetExecutableDirectory() / "test-resources";
-    std::filesystem::path projectDir = testResourcesRoot / "temp/SceneTransitionShared";
-
-    if (std::filesystem::exists(projectDir))
-    {
-        std::filesystem::remove_all(projectDir.string());
-    }
-    std::filesystem::create_directories(projectDir);
-
-    ProjectInfo info;
-    info.name = "SceneTransitionSharedProject";
-    info.filepath = projectDir / "SceneTransitionSharedProject.ixproj";
-    info.rootDirectory = projectDir;
-    info.assetDirectory = "Assets";
-    info.scriptsDirectory = "Scripts";
-    info.assetRegistryFilepath = "AssetRegistry.ixreg";
-    info.configuration = ProjectConfiguration::Debug;
-
-    Ref<Project> project = Project::Create(info);
+    Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+        ignite::test::AssetAndSceneTestTag::Name,
+        ignite::test::AssetAndSceneTestTag::GenerateCSharpProject);
     ASSERT_NE(project, nullptr);
-
-    project->InitScriptEngine();
-    auto scriptEngine = project->GetScriptEngine();
-    ASSERT_NE(scriptEngine, nullptr);
-    auto startTime = std::chrono::steady_clock::now();
-    while (!scriptEngine->IsReady())
-    {
-        Application::GetInstance()->ProcessMainThreadSubmissions();
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        if (std::chrono::steady_clock::now() - startTime > std::chrono::seconds(30))
-        {
-            break;
-        }
-    }
-    ASSERT_TRUE(scriptEngine->IsReady());
 
     AssetManager *assetManager = AssetManager::GetInstance();
     ASSERT_NE(assetManager, nullptr);
@@ -880,41 +774,10 @@ TEST(SceneTransition, SharedAssetRetained)
 
 TEST(SceneTransition, InvalidHandleRejected)
 {
-    std::filesystem::path testResourcesRoot = vfs::GetExecutableDirectory() / "test-resources";
-    std::filesystem::path projectDir = testResourcesRoot / "temp/SceneTransitionInvalid";
-
-    if (std::filesystem::exists(projectDir))
-    {
-        std::filesystem::remove_all(projectDir.string());
-    }
-    std::filesystem::create_directories(projectDir);
-
-    ProjectInfo info;
-    info.name = "SceneTransitionInvalidProject";
-    info.filepath = projectDir / "SceneTransitionInvalidProject.ixproj";
-    info.rootDirectory = projectDir;
-    info.assetDirectory = "Assets";
-    info.scriptsDirectory = "Scripts";
-    info.assetRegistryFilepath = "AssetRegistry.ixreg";
-    info.configuration = ProjectConfiguration::Debug;
-
-    Ref<Project> project = Project::Create(info);
+    Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+        ignite::test::AssetAndSceneTestTag::Name,
+        ignite::test::AssetAndSceneTestTag::GenerateCSharpProject);
     ASSERT_NE(project, nullptr);
-
-    project->InitScriptEngine();
-    auto scriptEngine = project->GetScriptEngine();
-    ASSERT_NE(scriptEngine, nullptr);
-    auto startTime = std::chrono::steady_clock::now();
-    while (!scriptEngine->IsReady())
-    {
-        Application::GetInstance()->ProcessMainThreadSubmissions();
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        if (std::chrono::steady_clock::now() - startTime > std::chrono::seconds(30))
-        {
-            break;
-        }
-    }
-    ASSERT_TRUE(scriptEngine->IsReady());
 
     LOG_INFO("DEBUG: Creating sceneA");
     Ref<Scene> sceneA = Scene::Create(project.get());
@@ -944,12 +807,7 @@ TEST(SceneTransition, InvalidHandleRejected)
 // -------------------------------------------------
 TEST(EngineTests, ScriptHotReload)
 {
-    std::filesystem::path testResourcesRoot = vfs::GetExecutableDirectory() / "test-resources";
-    std::filesystem::path projectDir = testResourcesRoot / "temp/ScriptHotReloadProject";
-
-    if (std::filesystem::exists(projectDir))
-        std::filesystem::remove_all(projectDir.string());
-    std::filesystem::create_directories(projectDir);
+    std::filesystem::path projectDir = ignite::test::MakeTempDir("ScriptHotReloadProject");
 
     ProjectInfo info;
     info.name = "ScriptHotReloadProject";
@@ -962,6 +820,7 @@ TEST(EngineTests, ScriptHotReload)
 
     Ref<Project> project = Project::Create(info);
     ASSERT_NE(project, nullptr);
+    Project::SetActive(project);
 
     // --- Write initial Player.cs (one public field) ---
     std::filesystem::path playerScript = project->GetScriptsDirectory() / "Player.cs";
@@ -1105,6 +964,9 @@ public class GameSettings : ScriptableObject
         EXPECT_TRUE(fields.count("MaxPlayers") > 0) << "MaxPlayers missing after SO reload";
         EXPECT_TRUE(fields.count("RoundTime") > 0) << "RoundTime missing after SO reload";
     }
+
+    project.reset();
+    Project::CloseActive();
 }
 
 // -------------------------------------------------
@@ -1112,14 +974,7 @@ public class GameSettings : ScriptableObject
 // -------------------------------------------------
 TEST(EngineTests, ScriptEngineLivePlayModeHotReload)
 {
-    std::filesystem::path testResourcesRoot = vfs::GetExecutableDirectory() / "test-resources";
-    std::filesystem::path projectDir = testResourcesRoot / "temp/LiveHotReloadProject";
-
-    if (std::filesystem::exists(projectDir))
-    {
-        std::filesystem::remove_all(projectDir.string());
-    }
-    std::filesystem::create_directories(projectDir);
+    std::filesystem::path projectDir = ignite::test::MakeTempDir("LiveHotReloadProject");
 
     ProjectInfo info;
     info.name = "LiveHotReloadProject";
@@ -1132,6 +987,7 @@ TEST(EngineTests, ScriptEngineLivePlayModeHotReload)
 
     Ref<Project> project = Project::Create(info);
     ASSERT_NE(project, nullptr);
+    Project::SetActive(project);
 
     // Create C# script LiveTestScript.cs
     std::filesystem::path scriptFilepath = project->GetScriptsDirectory() / "LiveTestScript.cs";
@@ -1213,6 +1069,9 @@ public class LiveTestScript : Entity
     EXPECT_TRUE(sc.runtimeScriptInstance->GetFieldValue<bool>("HotReloaded"));
 
     scene->OnStop();
+    scene.reset();
+    project.reset();
+    Project::CloseActive();
 }
 
 // -------------------------------------------------
@@ -1220,11 +1079,7 @@ public class LiveTestScript : Entity
 // -------------------------------------------------
 TEST(UILayoutEngine, FlexAndInvalidationAndSerialization)
 {
-    std::filesystem::path filepath = "test-resources/temp/test_ui_layout.widget";
-    if (!std::filesystem::exists(filepath.parent_path()))
-    {
-        std::filesystem::create_directories(filepath.parent_path());
-    }
+    std::filesystem::path filepath = ignite::test::MakeTempDir("UILayoutEngineTest") / "test_ui_layout.widget";
 
     Ref<WidgetCanvas> canvas = CreateRef<WidgetCanvas>(nullptr);
     canvas->SetName("MainLayout");

@@ -13,6 +13,7 @@
 #include <RmlUi/Core/ElementDocument.h>
 #include <RmlUi/Core/Types.h>
 
+#include "shared_test_project.hpp"
 #include <gtest/gtest.h>
 #include <filesystem>
 #include <fstream>
@@ -22,15 +23,18 @@ using namespace ignite;
 class WidgetSystemTest : public ::testing::Test
 {
 protected:
+    std::filesystem::path m_TempDir;
+
     void SetUp() override
     {
-        std::filesystem::create_directories("test-resources/temp");
+        m_TempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+            ignite::test::GameplayAndInputTestTag::Name, "WidgetSystemTest", false);
     }
 };
 
 TEST_F(WidgetSystemTest, RmlUi_WidgetCanvasSerializationRoundtrip)
 {
-    std::filesystem::path filepath = "test-resources/temp/widget_full_test.wdgt";
+    std::filesystem::path filepath = m_TempDir / "widget_full_test.wdgt";
 
     Ref<WidgetCanvas> canvasSrc = CreateRef<WidgetCanvas>();
     canvasSrc->SetName("MainMenu");
@@ -70,7 +74,7 @@ TEST_F(WidgetSystemTest, RmlUi_LayoutBlockSpacingAndDomEvents)
 {
     ASSERT_TRUE(GameUISystem::IsRmlInitialized());
 
-    const std::filesystem::path uiDir = std::filesystem::absolute("test-resources/temp/rml_dom_test");
+    const std::filesystem::path uiDir = m_TempDir / "rml_dom_test";
     std::error_code ec;
     std::filesystem::remove_all(uiDir, ec);
     std::filesystem::create_directories(uiDir, ec);
@@ -356,13 +360,15 @@ TEST_F(WidgetSystemTest, RmlUi_DataModelBindingAndKeyboardNavigation)
 
 TEST_F(WidgetSystemTest, RmlUi_SanitizeDocumentUrlPreventsMalformedWindowsProtocol)
 {
-    const std::string badWinPath = R"(d:/Dev/IgniteEngine/projects/StarterProjects/Hello\Assets\UI\TacticalGymHUD.rml)";
+    const std::filesystem::path starterHud = ignite::test::StarterProjectDir("Hello") / "Assets" / "UI" / "TacticalGymHUD.rml";
+    const std::string badWinPath = starterHud.generic_string() + R"(\..\TacticalGymHUD.rml)";
     const std::string sanitized = RmlUiFileInterface::SanitizeDocumentUrl(badWinPath);
     EXPECT_EQ(sanitized.find('\\'), std::string::npos);
     const bool isSafe = sanitized.rfind("file:///", 0) == 0 ||
         !(sanitized.size() >= 2 && std::isalpha(static_cast<unsigned char>(sanitized[0])) && sanitized[1] == ':');
     EXPECT_TRUE(isSafe) << "Sanitized URL still has bare Windows drive prefix: " << sanitized;
 
-    const std::filesystem::path resolved = RmlUiFileInterface::ResolvePath("file:///d:/Dev/IgniteEngine/projects/StarterProjects/Hello/Assets/UI/TacticalGymHUD.rml");
+    const std::string fileUrl = "file:///" + starterHud.generic_string();
+    const std::filesystem::path resolved = RmlUiFileInterface::ResolvePath(fileUrl);
     EXPECT_EQ(resolved.generic_string().find("file://"), std::string::npos);
 }

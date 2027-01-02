@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include "shared_test_project.hpp"
 #include "ignite/api/engine_api.h"
 #include "ignite/asset/asset.hpp"
 #include "ignite/asset/asset_importer.hpp"
@@ -36,17 +37,9 @@ using namespace ignite;
 
 namespace
 {
-    Ref<Project> CreateTempTestProject(const std::string &name, std::filesystem::path &outDir)
+    Ref<Project> CreateDestructiveTempProject(const std::string &name, std::filesystem::path &outDir)
     {
-        const std::filesystem::path testResourcesRoot = vfs::GetExecutableDirectory() / "test-resources";
-        outDir = testResourcesRoot / "temp" / name;
-
-        std::error_code ec;
-        if (std::filesystem::exists(outDir, ec))
-        {
-            std::filesystem::remove_all(outDir, ec);
-        }
-        std::filesystem::create_directories(outDir, ec);
+        outDir = ignite::test::MakeTempDir(name);
 
         ProjectInfo info{};
         info.name = name;
@@ -56,8 +49,23 @@ namespace
         info.scriptsDirectory = "Scripts";
         info.assetRegistryFilepath = "AssetRegistry.ixreg";
         info.configuration = ProjectConfiguration::Debug;
+        info.generateCSharpProject = false;
 
         Ref<Project> project = Project::Create(info);
+        if (project)
+        {
+            AssetManager::GetInstance()->SetActiveProject(project);
+        }
+        return project;
+    }
+
+    Ref<Project> CreateTempTestProject(const std::string &name, std::filesystem::path &outDir)
+    {
+        Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+            ignite::test::AssetAndSceneTestTag::Name,
+            ignite::test::AssetAndSceneTestTag::GenerateCSharpProject);
+        outDir = ignite::test::SharedTestProjectManager::GetSubdir(
+            ignite::test::AssetAndSceneTestTag::Name, name, true);
         if (project)
         {
             AssetManager::GetInstance()->SetActiveProject(project);
@@ -129,7 +137,8 @@ namespace
 
 TEST(AssetImporterUniqueNaming, BuildUniqueAssetPathDeduplicatesDiskAndReserved)
 {
-    const std::filesystem::path dir = vfs::GetExecutableDirectory() / "test-resources" / "temp" / "UniquePathTest";
+    const std::filesystem::path dir = ignite::test::SharedTestProjectManager::GetSubdir(
+        ignite::test::AssetAndSceneTestTag::Name, "UniquePathTest", true);
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     std::filesystem::create_directories(dir, ec);
@@ -171,7 +180,9 @@ TEST(AssetImporterUniqueNaming, EmbeddedGltfTexturesUseMeshStemAndMaterialTypeWi
     WriteEmbeddedTwoTextureGltf(sourceGltf);
 
     const std::filesystem::path targetDir = project->GetAssetDirectory() / "Meshes";
-    std::filesystem::create_directories(targetDir);
+    std::error_code ec;
+    std::filesystem::remove_all(targetDir, ec);
+    std::filesystem::create_directories(targetDir, ec);
 
     const std::string meshExt = GetAssetExtensionFromType(AssetType::StaticMesh);
     const std::string matExt = GetAssetExtensionFromType(AssetType::Material);
@@ -191,8 +202,8 @@ TEST(AssetImporterUniqueNaming, EmbeddedGltfTexturesUseMeshStemAndMaterialTypeWi
 
     const std::filesystem::path expectedMesh1 = targetDir / ("TestBox" + meshExt);
     const std::filesystem::path expectedMat1 = targetDir / ("MatEmbedded" + matExt);
-    const std::filesystem::path expectedBaseTex1 = targetDir / "TestBox_BaseColor_texture.png";
-    const std::filesystem::path expectedNormalTex1 = targetDir / "TestBox_Normal_texture.png";
+    const std::filesystem::path expectedBaseTex1 = targetDir / "TestBox_BaseColor_texture.ixtex";
+    const std::filesystem::path expectedNormalTex1 = targetDir / "TestBox_Normal_texture.ixtex";
 
     EXPECT_TRUE(std::filesystem::exists(expectedMesh1));
     EXPECT_TRUE(std::filesystem::exists(expectedMat1));
@@ -215,8 +226,8 @@ TEST(AssetImporterUniqueNaming, EmbeddedGltfTexturesUseMeshStemAndMaterialTypeWi
 
     const std::filesystem::path expectedMesh2 = targetDir / ("TestBox_1" + meshExt);
     const std::filesystem::path expectedMat2 = targetDir / ("MatEmbedded_1" + matExt);
-    const std::filesystem::path expectedBaseTex2 = targetDir / "TestBox_BaseColor_texture_1.png";
-    const std::filesystem::path expectedNormalTex2 = targetDir / "TestBox_Normal_texture_1.png";
+    const std::filesystem::path expectedBaseTex2 = targetDir / "TestBox_BaseColor_texture_1.ixtex";
+    const std::filesystem::path expectedNormalTex2 = targetDir / "TestBox_Normal_texture_1.ixtex";
 
     EXPECT_TRUE(std::filesystem::exists(expectedMesh2));
     EXPECT_TRUE(std::filesystem::exists(expectedMat2));
@@ -235,7 +246,7 @@ TEST(AssetImporterUniqueNaming, EmbeddedGltfTexturesUseMeshStemAndMaterialTypeWi
     PumpMainThreadAndTextures();
     ASSERT_NE(reloaded, nullptr);
     EXPECT_FALSE(std::filesystem::exists(targetDir / ("TestBox_2" + meshExt)));
-    EXPECT_FALSE(std::filesystem::exists(targetDir / "TestBox_BaseColor_texture_2.png"));
+    EXPECT_FALSE(std::filesystem::exists(targetDir / "TestBox_BaseColor_texture_2.ixtex"));
 
     Application::GetCommandManager()->ClearAll();
     mesh1.reset();
@@ -248,7 +259,7 @@ TEST(AssetImporterUniqueNaming, EmbeddedGltfTexturesUseMeshStemAndMaterialTypeWi
 TEST(AssetRegistryPersistence, MoveAndCopyHandlesSurviveProjectReload)
 {
     std::filesystem::path projectDir;
-    Ref<Project> project = CreateTempTestProject("AssetRegistryMoveCopy", projectDir);
+    Ref<Project> project = CreateDestructiveTempProject("AssetRegistryMoveCopy", projectDir);
     ASSERT_NE(project, nullptr);
     Project::SetActive(project);
 
@@ -310,7 +321,7 @@ TEST(AssetRegistryPersistence, MoveAndCopyHandlesSurviveProjectReload)
 TEST(AssetRegistryPersistence, ValidationPrunesStalePathsAndRegistersDiscoveredAssets)
 {
     std::filesystem::path projectDir;
-    Ref<Project> project = CreateTempTestProject("AssetRegistryValidation", projectDir);
+    Ref<Project> project = CreateDestructiveTempProject("AssetRegistryValidation", projectDir);
     ASSERT_NE(project, nullptr);
     Project::SetActive(project);
 
@@ -760,7 +771,9 @@ TEST(AssetImporterUniqueNaming, BatchImportSessionCollisionPolicies)
     WriteEmbeddedTwoTextureGltf(sourceGltf);
 
     const std::filesystem::path targetDir = project->GetAssetDirectory() / "BatchMeshes";
-    std::filesystem::create_directories(targetDir);
+    std::error_code ec;
+    std::filesystem::remove_all(targetDir, ec);
+    std::filesystem::create_directories(targetDir, ec);
 
     const std::string matExt = GetAssetExtensionFromType(AssetType::Material);
 

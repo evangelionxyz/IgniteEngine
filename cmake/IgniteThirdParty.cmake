@@ -62,13 +62,6 @@ if(TARGET SDL3-shared)
     ignite_configure_vendor_output(SDL3-shared)
 endif()
 
-set(YAML_BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
-set(YAML_CPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(YAML_CPP_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
-set(YAML_CPP_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
-add_subdirectory("${IGNITE_THIRDPARTY_ROOT}/YAML" "${PROJECT_BINARY_DIR}/thirdparty/yaml" EXCLUDE_FROM_ALL)
-ignite_configure_vendor_output(yaml-cpp)
-
 set(gtest_build_tests OFF CACHE BOOL "" FORCE)
 set(gtest_build_samples OFF CACHE BOOL "" FORCE)
 set(BUILD_GMOCK ON CACHE BOOL "" FORCE)
@@ -512,3 +505,33 @@ set_target_properties(Effekseer PROPERTIES
     POSITION_INDEPENDENT_CODE ON
 )
 ignite_set_output_directories(Effekseer)
+
+set(_bc7enc_rdo_cmake_dir "${PROJECT_BINARY_DIR}/thirdparty/bc7enc_rdo")
+file(MAKE_DIRECTORY "${_bc7enc_rdo_cmake_dir}")
+file(WRITE "${_bc7enc_rdo_cmake_dir}/CMakeLists.txt" [=[
+add_library(bc7enc_rdo STATIC
+    "${IGNITE_THIRDPARTY_ROOT}/bc7enc_rdo/bc7enc.cpp"
+    "${IGNITE_THIRDPARTY_ROOT}/bc7enc_rdo/rgbcx.cpp"
+    "${IGNITE_THIRDPARTY_ROOT}/bc7enc_rdo/bc7decomp.cpp"
+)
+target_include_directories(bc7enc_rdo PUBLIC "${IGNITE_THIRDPARTY_ROOT}/bc7enc_rdo")
+if(WIN32)
+    target_compile_definitions(bc7enc_rdo PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+set_target_properties(bc7enc_rdo PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    POSITION_INDEPENDENT_CODE ON
+)
+if(MSVC)
+    foreach(_flag_var CMAKE_C_FLAGS_DEBUG CMAKE_CXX_FLAGS_DEBUG)
+        string(REGEX REPLACE "/RTC[1csu]+" "" ${_flag_var} "${${_flag_var}}")
+        string(REGEX REPLACE "/Od" "" ${_flag_var} "${${_flag_var}}")
+    endforeach()
+    target_compile_options(bc7enc_rdo PRIVATE /O2 /utf-8)
+else()
+    target_compile_options(bc7enc_rdo PRIVATE -O2)
+endif()
+]=])
+add_subdirectory("${_bc7enc_rdo_cmake_dir}" "${_bc7enc_rdo_cmake_dir}/build" EXCLUDE_FROM_ALL)
+ignite_set_output_directories(bc7enc_rdo)

@@ -4,6 +4,7 @@
 #define IGN_SERIALIZER_HPP
 
 #include "ignite/core/uuid.hpp"
+#include "ignite/core/asset_header.hpp"
 #include "ignite/math/math.hpp"
 #include "ignite/core/base.hpp"
 #include "ignite/core/logger.hpp"
@@ -417,6 +418,9 @@ namespace ignite
 
         void Serialize() const;
         void Serialize(const std::filesystem::path &filepath);
+
+        bool SerializeBinary(AssetType type, AssetHandle handle, uint16_t formatVersion = 1, bool compress = true) const;
+        bool SerializeBinary(const std::filesystem::path &filepath, AssetType type, AssetHandle handle, uint16_t formatVersion = 1, bool compress = true);
 
         void BeginMap();
         void BeginMap(const std::string &mapName);

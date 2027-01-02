@@ -6,6 +6,7 @@
 
 #include "ignite/asset/asset.hpp"
 #include "dds_loader.hpp"
+#include "ixtex_format.hpp"
 #include "mip_generator.hpp"
 
 #include <NRI.h>
@@ -304,6 +305,10 @@ namespace ignite
         void SetStreamingEnabled(bool enabled) { m_StreamingEnabled = enabled; }
         bool IsStreamingEnabled() const { return m_StreamingEnabled; }
         bool HasDDSBacking() const { return m_HasDDSBacking; }
+        bool HasIxTexBacking() const { return m_HasIxTexBacking; }
+        bool HasStreamingBacking() const { return m_HasDDSBacking || m_HasIxTexBacking; }
+        TextureUsage GetTextureUsage() const { return m_Usage; }
+        const std::vector<IxTexMipEntry> &GetIxTexMipTable() const { return m_IxTexMipTable; }
         uint32_t GetHandleBaseMip() const { return m_HandleBaseMip; }
         uint32_t GetResidentMipOffset() const { return m_ResidentMipOffset; }
         uint32_t GetTailMipOffset() const { return m_TailMipOffset; }
@@ -376,6 +381,9 @@ namespace ignite
 
         bool m_StreamingEnabled = false;
         bool m_HasDDSBacking = false;
+        bool m_HasIxTexBacking = false;
+        TextureUsage m_Usage = TextureUsage::DefaultColor;
+        std::vector<IxTexMipEntry> m_IxTexMipTable;
         uint32_t m_HandleBaseMip = 0;
         uint32_t m_ResidentMipOffset = 0;
         uint32_t m_TailMipOffset = 0;

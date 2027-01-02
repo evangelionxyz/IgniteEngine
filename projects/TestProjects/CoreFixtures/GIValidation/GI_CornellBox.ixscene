@@ -1,0 +1,462 @@
+{
+    "Scene": {
+        "Version": 4096,
+        "Entities": [
+            {
+                "ID": 11361854657072532580,
+                "Name": "Floor",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 0,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        -0.20000000298023224,
+                        0.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        2.9000000953674316,
+                        0.20000000298023224,
+                        2.700000047683716
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        -0.20000000298023224,
+                        0.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        2.9000000953674316,
+                        0.20000000298023224,
+                        2.700000047683716
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600001
+                }
+            },
+            {
+                "ID": 1422112177437373050,
+                "Name": "Ceiling",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 1,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        5.199999809265137,
+                        0.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        2.9000000953674316,
+                        0.20000000298023224,
+                        2.700000047683716
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        5.199999809265137,
+                        0.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        2.9000000953674316,
+                        0.20000000298023224,
+                        2.700000047683716
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600002
+                }
+            },
+            {
+                "ID": 4659300212550633363,
+                "Name": "BackWall",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 2,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        2.5,
+                        -2.700000047683716
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        2.9000000953674316,
+                        2.700000047683716,
+                        0.20000000298023224
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        2.5,
+                        -2.700000047683716
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        2.9000000953674316,
+                        2.700000047683716,
+                        0.20000000298023224
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600003
+                }
+            },
+            {
+                "ID": 11087740074838072934,
+                "Name": "LeftWall",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 3,
+                "Transform": {
+                    "WorldTranslation": [
+                        -2.700000047683716,
+                        2.5,
+                        0.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        0.20000000298023224,
+                        2.700000047683716,
+                        2.700000047683716
+                    ],
+                    "LocalTranslation": [
+                        -2.700000047683716,
+                        2.5,
+                        0.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        0.20000000298023224,
+                        2.700000047683716,
+                        2.700000047683716
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600004
+                }
+            },
+            {
+                "ID": 10839350347331169790,
+                "Name": "RightWall",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 4,
+                "Transform": {
+                    "WorldTranslation": [
+                        2.700000047683716,
+                        2.5,
+                        0.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        0.20000000298023224,
+                        2.700000047683716,
+                        2.700000047683716
+                    ],
+                    "LocalTranslation": [
+                        2.700000047683716,
+                        2.5,
+                        0.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        0.20000000298023224,
+                        2.700000047683716,
+                        2.700000047683716
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600005
+                }
+            },
+            {
+                "ID": 934344051390290179,
+                "Name": "OccluderBox",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 5,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        0.800000011920929,
+                        -0.30000001192092896
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        0.6000000238418579,
+                        0.800000011920929,
+                        0.6000000238418579
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        0.800000011920929,
+                        -0.30000001192092896
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        0.6000000238418579,
+                        0.800000011920929,
+                        0.6000000238418579
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600006
+                }
+            },
+            {
+                "ID": 7417666542714359930,
+                "Name": "CeilingPointLight",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 6,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        4.400000095367432,
+                        -0.20000000298023224
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        4.400000095367432,
+                        -0.20000000298023224
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "PointLight": {
+                    "Color": [
+                        1.0,
+                        0.9599999785423279,
+                        0.8799999952316284,
+                        1.0
+                    ],
+                    "Intensity": 18.0,
+                    "Range": 10.0,
+                    "Enabled": true,
+                    "BakeIndirect": true,
+                    "ConstantAttenuation": 1.0,
+                    "LinearAttenuation": 0.09000000357627869,
+                    "QuadraticAttenuation": 0.03200000151991844,
+                    "CastShadow": true,
+                    "BakeStaticShadow": true,
+                    "SoftShadows": true,
+                    "ShadowStrength": 1.0,
+                    "ShadowBias": 0.014999999664723873,
+                    "PCFRadius": 0.019999999552965164
+                }
+            },
+            {
+                "ID": 14872953944902561587,
+                "Name": "CornellVolume",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 7,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        2.5,
+                        0.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        2.5,
+                        0.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "IrradianceVolume": {
+                    "Extents": [
+                        2.200000047683716,
+                        2.0,
+                        3.4000000953674316
+                    ],
+                    "Spacing": 1.399999976158142,
+                    "Bounces": 2,
+                    "CaptureResolution": 32,
+                    "SHOrder": 1,
+                    "RuntimeMode": 2,
+                    "SkyVisibilitySplit": true,
+                    "NormalBias": 0.25,
+                    "ViewBias": 0.10000000149011612,
+                    "EdgeFade": 1.0,
+                    "Intensity": 1.0,
+                    "Priority": 0,
+                    "DynamicRelight": false,
+                    "RelightProbesPerFrame": 4,
+                    "RelightHysteresis": 0.9200000166893005,
+                    "BakedAsset": 0,
+                    "BakedAssetPath": "Assets/Tests/IgniteGICornellBox/Baked/cornell_l2.igi",
+                    "BakeHash": 11241925328045500118
+                }
+            }
+        ]
+    }
+}

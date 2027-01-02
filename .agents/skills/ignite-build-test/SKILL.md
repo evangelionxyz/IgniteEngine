@@ -46,28 +46,35 @@ python D:\Dev\IgniteEngine\scripts\gen_lua_stubs.py --check
 ```
 
 ## 5. Running GoogleTest (`Ignite.Test.exe`)
-Run `Ignite.Test.exe` from `D:\Dev\IgniteEngine\bin\Debug` so relative `resources/` and `test-resources/` paths resolve cleanly:
+`Ignite.Test.exe` is **CWD-independent** — test paths resolve via the generated `ignite_test_paths.hpp` header and `ignite/test/src/test_paths.hpp` helpers (overridable via `IGNITE_REPO_ROOT`, `IGNITE_PROJECTS_DIR`, `IGNITE_TEST_PROJECTS_DIR`, `IGNITE_EXTERNAL_ASSETS_DIR`):
 ```powershell
-Push-Location D:\Dev\IgniteEngine\bin\Debug
-.\Ignite.Test.exe
-$code = $LASTEXITCODE
-Pop-Location
-exit $code
+# Works from bin/Debug OR from the repo root:
+D:\Dev\IgniteEngine\bin\Debug\Ignite.Test.exe
 ```
 Filter specific suites during iteration:
 ```powershell
-.\Ignite.Test.exe --gtest_filter="PathValidatorAndExtensionTests*:InputDeltaPreservationTests*:SceneRenderSettingsIsolationTests*:AssetImporterUniqueNaming*:SceneHierarchy*:SceneDuplication*:UndoRedoSystem*:WidgetCanvasUndo*:ThumbnailsAndWatcher*"
+D:\Dev\IgniteEngine\bin\Debug\Ignite.Test.exe --gtest_filter="PathValidatorAndExtensionTests*:InputDeltaPreservationTests*:SceneRenderSettingsIsolationTests*:AssetImporterUniqueNaming*:SceneHierarchy*:SceneDuplication*:UndoRedoSystem*:WidgetCanvasUndo*:ThumbnailsAndWatcher*"
 ```
 
 ## 6. Testing Rust GPUI Editor & FFI (`crates/`)
-Prepend `D:\Dev\IgniteEngine\bin\Debug` to `$env:PATH` so `Ignite.Engine.dll` resolves during `cargo test`, then build/test `ignite_engine_sys` (ABI layout checks) and `ignite_editor` (unit + headless `#[gpui::test]` suites):
+Prepend `D:\Dev\IgniteEngine\bin\Debug` to `$env:PATH` so `Ignite.Engine.dll` resolves during `cargo test`, then build/test `ignite_core` (header/ABI/JSON tests), `ignite_engine_sys` (ABI layout checks), and `ignite_editor` (unit + headless `#[gpui::test]` suites):
 ```powershell
 $env:PATH = "D:\Dev\IgniteEngine\bin\Debug;$env:PATH"
+cargo test --manifest-path D:\Dev\IgniteEngine\crates\Cargo.toml -p ignite_core --lib
 cargo build --manifest-path D:\Dev\IgniteEngine\crates\Cargo.toml -p ignite_editor
 cargo test --manifest-path D:\Dev\IgniteEngine\crates\Cargo.toml -p ignite_engine_sys -p ignite_editor
 ```
-*(Note: running bare `cargo test` only runs `ignite_core`, which has a pre-existing missing-scene failure; always pass `-p ignite_engine_sys -p ignite_editor` when changing FFI or GPUI editor code.)*
 
-### Test Authoring Hygiene
+### Test Authoring Hygiene (`test_paths.hpp` & `SharedTestProjectFixture`)
+- **Generated Paths Only**: Include `test_paths.hpp` (`RepoRoot()`, `ProjectsDir()`, `TestProjectsDir()`, `ExternalAssetsDir()`, `TestProject(name)`, `CoreFixture(relPath)`, `StarterProjectDir(name)`, `BistroDir()`, `MakeTempDir(testName, cleanFirst)`). Guard optional external fixtures with `IGNITE_REQUIRE_TEST_PATH(pathExpr)` (calls `GTEST_SKIP()` cleanly when absent).
+- **No Hardcoded Drive Paths or `test-resources/`**: Never hardcode drive-letter paths (except `C:/Windows/Fonts/...`) and never reference or copy `test-resources/` into `bin/<Config>/`.
+- **5 Consolidated Domain Projects**: Reuse `SharedTestProjectFixture<Tag>` (`shared_test_project.hpp`) instead of spawning per-test projects:
+  - `PhysicsAndCCTest` (`generateCSharpProject = false`)
+  - `GameplayAndInputTest` (`generateCSharpProject = false`)
+  - `AssetAndSceneTest` (`generateCSharpProject = false`)
+  - `RenderingAndGITest` (`generateCSharpProject = false`)
+  - `ScriptingTest` (`generateCSharpProject = true`, built once per suite)
+  - Use `MakeTempDir("<TestName>")` under `projects/TestProjects/.temp/` strictly for destructive `Project::Create`/`Open`/`Delete`/packager tests.
+- **Skip C# Scaffolding**: Always set `ProjectInfo::generateCSharpProject = false` for non-C# tests so `.slnx`/`.csproj`/`dotnet` build hooks are skipped.
 - Qualify `ignite::UUID` explicitly in tests that pull in Windows SDK headers (`vfs.hpp` -> `<Windows.h>`/`<rpc.h>` defines global `::UUID`), preventing `error C2872: 'UUID': ambiguous symbol`.
 - Whenever a test calls `Project::Open(...)` or activates a `Project` with C# scripting, release local `Ref<Project>` handles and call `Project::CloseActive()` before the test finishes so HostFXR / CoreCLR shuts down cleanly prior to CRT static teardown.

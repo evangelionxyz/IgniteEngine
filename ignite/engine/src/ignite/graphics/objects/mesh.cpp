@@ -556,6 +556,7 @@ namespace ignite
                     }
 
                     const std::string extLower = ToLowerCopy(texturePath.extension().string());
+                    const bool isIxTex = (extLower == ".ixtex");
                     const bool isDDS = (extLower == ".dds");
                     const std::string slotLower = ToLowerCopy(slotTypeName ? slotTypeName : "");
                     const bool isColorSlot = (slotLower.find("base") != std::string::npos
@@ -564,8 +565,14 @@ namespace ignite
                         || slotLower.find("emissive") != std::string::npos);
 
                     TextureCreateInfo createInfo;
-                    createInfo.flip = true;
-                    if (isDDS)
+                    createInfo.flip = isIxTex ? false : true;
+                    if (isIxTex)
+                    {
+                        createInfo.format = nri::Format::UNKNOWN;
+                        createInfo.mipLevels = 0;
+                        createInfo.keepCpuData = false;
+                    }
+                    else if (isDDS)
                     {
                         createInfo.format = isColorSlot ? nri::Format::RGBA8_SRGB : nri::Format::UNKNOWN;
                         createInfo.mipLevels = 0;
@@ -587,7 +594,10 @@ namespace ignite
                         continue;
                     }
 
-                    texture->PrepareUploadData(4);
+                    if (!isIxTex)
+                    {
+                        texture->PrepareUploadData(4);
+                    }
                     Texture::SubmitAsyncUpload(texture);
 
                     const int index = (int)materialLoader.loadedTextures.size();
@@ -2796,8 +2806,10 @@ namespace ignite
                         }
                         if (std::filesystem::exists(uriPath))
                         {
-                            const bool isDDS = (ToLowerCopy(uriPath.extension().string()) == ".dds");
-                            if (isDDS)
+                            const std::string extLower = ToLowerCopy(uriPath.extension().string());
+                            const bool isIxTex = (extLower == ".ixtex");
+                            const bool isDDS = (extLower == ".dds");
+                            if (isIxTex || isDDS)
                             {
                                 createInfo.flip = false;
                                 createInfo.mipLevels = 0;
@@ -2807,7 +2819,10 @@ namespace ignite
                             texture = Texture::Create(uriPath, createInfo, nullptr);
                             if (texture)
                             {
-                                texture->PrepareUploadData(4);
+                                if (!isIxTex)
+                                {
+                                    texture->PrepareUploadData(4);
+                                }
                                 Texture::SubmitAsyncUpload(texture);
                             }
                         }

@@ -1,0 +1,253 @@
+{
+    "Scene": {
+        "Version": 4096,
+        "Entities": [
+            {
+                "ID": 14159513768878915057,
+                "Name": "ShadowFloor",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 0,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        -0.25,
+                        6.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        14.0,
+                        0.5,
+                        10.0
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        -0.25,
+                        6.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        14.0,
+                        0.5,
+                        10.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600027
+                }
+            },
+            {
+                "ID": 11445123749628396673,
+                "Name": "MovableOccluder",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 1,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        1.5,
+                        6.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        1.399999976158142,
+                        0.4000000059604645,
+                        1.399999976158142
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        1.5,
+                        6.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        1.399999976158142,
+                        0.4000000059604645,
+                        1.399999976158142
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 1,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": false,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600028
+                }
+            },
+            {
+                "ID": 13405340895531829072,
+                "Name": "BakedStaticAndMovablePointLight",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 2,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        3.200000047683716,
+                        6.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        3.200000047683716,
+                        6.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "PointLight": {
+                    "Color": [
+                        1.0,
+                        0.949999988079071,
+                        0.8500000238418579,
+                        1.0
+                    ],
+                    "Intensity": 24.0,
+                    "Range": 12.0,
+                    "Enabled": true,
+                    "BakeIndirect": true,
+                    "ConstantAttenuation": 1.0,
+                    "LinearAttenuation": 0.09000000357627869,
+                    "QuadraticAttenuation": 0.03200000151991844,
+                    "CastShadow": true,
+                    "BakeStaticShadow": true,
+                    "SoftShadows": false,
+                    "ShadowStrength": 1.0,
+                    "ShadowBias": 0.014999999664723873,
+                    "PCFRadius": 0.019999999552965164
+                }
+            },
+            {
+                "ID": 10554846547477767871,
+                "Name": "DynamicSpotLight",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 3,
+                "Transform": {
+                    "WorldTranslation": [
+                        -4.0,
+                        3.5,
+                        8.0
+                    ],
+                    "WorldRotation": [
+                        0.32619038224220276,
+                        0.282571017742157,
+                        -0.10284743458032608,
+                        0.8962007761001587
+                    ],
+                    "WorldScale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "LocalTranslation": [
+                        -4.0,
+                        3.5,
+                        8.0
+                    ],
+                    "LocalRotation": [
+                        0.32619038224220276,
+                        0.282571017742157,
+                        -0.10284743458032608,
+                        0.8962007761001587
+                    ],
+                    "LocalScale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "SpotLight": {
+                    "Color": [
+                        0.75,
+                        0.8799999952316284,
+                        1.0,
+                        1.0
+                    ],
+                    "Intensity": 15.0,
+                    "Range": 14.0,
+                    "Enabled": true,
+                    "BakeIndirect": true,
+                    "ConstantAttenuation": 1.0,
+                    "LinearAttenuation": 0.09000000357627869,
+                    "QuadraticAttenuation": 0.03200000151991844,
+                    "InnerConeAngle": 15.0,
+                    "OuterConeAngle": 35.0,
+                    "CastShadow": true,
+                    "BakeStaticShadow": false,
+                    "SoftShadows": true,
+                    "ShadowStrength": 1.0,
+                    "ShadowBias": 0.014999999664723873,
+                    "PCFRadius": 0.019999999552965164
+                }
+            }
+        ]
+    }
+}

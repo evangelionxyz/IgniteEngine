@@ -5,6 +5,7 @@
 // 3. Client connection, chat history buffering & client event callbacks
 // 4. Real-time network diagnostics (GetStats)
 
+#include "shared_test_project.hpp"
 #include <gtest/gtest.h>
 
 #include <ignite/net/network_manager.hpp>
@@ -37,17 +38,16 @@ TEST(NetworkManager, StartServerFromProjectSettings)
     ASSERT_NE(net, nullptr);
 
     // Configure project server settings
-    ProjectInfo projInfo;
-    projInfo.name = "NetProjectTest";
-    projInfo.rootDirectory = std::filesystem::temp_directory_path() / "NetProjectTest";
-    std::filesystem::create_directories(projInfo.rootDirectory);
-    projInfo.serverSettings.port = 8221;
-    projInfo.serverSettings.tickRate = 64;
-    projInfo.serverSettings.snapshotRate = 32;
-    projInfo.serverSettings.maxClients = 16;
-    projInfo.serverSettings.autoStart = true;
-
-    Ref<Project> project = Project::Create(projInfo);
+    Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+        ignite::test::ScriptingTestTag::Name,
+        ignite::test::ScriptingTestTag::GenerateCSharpProject,
+        false);
+    ASSERT_NE(project, nullptr);
+    project->GetInfo().serverSettings.port = 8221;
+    project->GetInfo().serverSettings.tickRate = 64;
+    project->GetInfo().serverSettings.snapshotRate = 32;
+    project->GetInfo().serverSettings.maxClients = 16;
+    project->GetInfo().serverSettings.autoStart = true;
     Project::SetActive(project);
 
     // Start server using project settings (no arguments)

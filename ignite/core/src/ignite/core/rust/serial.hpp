@@ -11,13 +11,13 @@ namespace ignite::rust
     class Serial
     {
     public:
-        static IgniteResult SerializeMetadataYaml(uint64_t handle, const char *path, Ignite_AssetType type, char *out_buf, size_t max_len)
+        static IgniteResult SerializeMetadataJson(uint64_t handle, const char *path, Ignite_AssetType type, char *out_buf, size_t max_len)
         {
-            return ::Ignite_Rust_Serialize_Metadata_Yaml(handle, path, type, out_buf, max_len);
+            return ::Ignite_Rust_Serialize_Metadata_Json(handle, path, type, out_buf, max_len);
         }
-        static IgniteResult DeserializeMetadataYaml(const char *yaml, char *out_path, size_t max_len, Ignite_AssetType *type)
+        static IgniteResult DeserializeMetadataJson(const char *json, char *out_path, size_t max_len, Ignite_AssetType *type)
         {
-            return ::Ignite_Rust_Deserialize_Metadata_Yaml(yaml, out_path, max_len, type);
+            return ::Ignite_Rust_Deserialize_Metadata_Json(json, out_path, max_len, type);
         }
         static IgniteResult SerializeMetadataBinary(uint64_t handle, const char *path, Ignite_AssetType type, uint64_t *out_handle, const uint8_t **out_ptr, size_t *out_len)
         {

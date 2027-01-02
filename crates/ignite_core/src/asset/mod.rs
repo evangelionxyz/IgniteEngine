@@ -1,10 +1,12 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
 pub mod asset;
+pub mod asset_header;
 pub mod asset_types;
 pub mod uuid;
 
 pub use asset::*;
+pub use asset_header::*;
 pub use asset_types::*;
 pub use uuid::*;
 

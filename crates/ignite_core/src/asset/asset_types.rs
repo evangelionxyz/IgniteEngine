@@ -47,6 +47,8 @@ pub enum AssetType {
     CSharpScript,
     InputAction,
     InputMappingContext,
+    VfxEffect,
+    SurfaceAudioTable,
 }
 
 impl AssetType {
@@ -93,6 +95,8 @@ impl AssetType {
             AssetType::CSharpScript => "CSharpScript",
             AssetType::InputAction => "InputAction",
             AssetType::InputMappingContext => "InputMappingContext",
+            AssetType::VfxEffect => "VfxEffect",
+            AssetType::SurfaceAudioTable => "SurfaceAudioTable",
         }
     }
 
@@ -138,7 +142,51 @@ impl AssetType {
             "CSharpScript" => AssetType::CSharpScript,
             "InputAction" => AssetType::InputAction,
             "InputMappingContext" => AssetType::InputMappingContext,
+            "VfxEffect" => AssetType::VfxEffect,
+            "SurfaceAudioTable" => AssetType::SurfaceAudioTable,
             _ => AssetType::Invalid,
+        }
+    }
+
+    pub fn extension(&self) -> &'static str {
+        match self {
+            AssetType::Metadata => ".meta",
+            AssetType::Shader => ".hlsl",
+            AssetType::AnimationMontage => ".mtg",
+            AssetType::Widget => ".wdgt",
+            AssetType::Texture => ".ixtex",
+            AssetType::TextureCube => ".ixtex",
+            AssetType::StaticMesh => ".mesh",
+            AssetType::SkeletalMesh => ".skmesh",
+            AssetType::ScriptableObject => ".ixso",
+            AssetType::Skeleton => ".ixskel",
+            AssetType::SkeletalAnimation => ".ixanim",
+            AssetType::BlendSpace => ".bsp",
+            AssetType::LocomotionController => ".ixloco",
+            AssetType::SoundCue => ".ixcue",
+            AssetType::InputMapping => ".ixinput",
+            AssetType::InputAction => ".ixinputaction",
+            AssetType::InputMappingContext => ".ixinputctx",
+            AssetType::Scene => ".ixscene",
+            AssetType::Prefab => ".ixprefab",
+            AssetType::Project => ".ixproj",
+            AssetType::SpriteSheet => ".ixsp",
+            AssetType::Material => ".ixmat",
+            AssetType::Material2D => ".ixmat2d",
+            AssetType::Environment => ".ixenv",
+            AssetType::Animation2D => ".anim2d",
+            AssetType::AnimatorController => ".ac",
+            AssetType::AnimatorController2D => ".ac2d",
+            AssetType::Terrain => ".ter",
+            AssetType::LuaScript => ".lua",
+            AssetType::CSharpScript => ".cs",
+            AssetType::World => ".ixworld",
+            AssetType::RmlDocument => ".rml",
+            AssetType::RmlStyleSheet => ".rcss",
+            AssetType::VfxEffect => ".ixvfx",
+            AssetType::SurfaceAudioTable => ".ixsurface",
+            AssetType::AudioMixer => ".ixmixer",
+            _ => ".invalid",
         }
     }
 }

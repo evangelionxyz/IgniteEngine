@@ -11,6 +11,5 @@ crate-type = ["cdylib"]
 
 rand = { workspace = true }
 serde = { workspace = true }
-serde_yaml = { workspace = true }
 serde_json = { workspace = true }
 bincode = { workspace = true }

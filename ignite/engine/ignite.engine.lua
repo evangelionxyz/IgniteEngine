@@ -49,7 +49,6 @@ project "Ignite.Engine"
         "%{IncludeDir.VULKAN_SDK}",
         "%{IncludeDir.FILEWATCHER}",
         "%{IncludeDir.ZLIB}",
-        "%{IncludeDir.YAMLCPP}",
         "%{IncludeDir.TINYGLTF}",
         "%{IncludeDir.JSON}",
         "%{IncludeDir.NUKLEAR}",
@@ -73,7 +72,8 @@ project "Ignite.Engine"
         "%{IncludeDir.EFFEKSEER_RENDERER_LLGI}",
         "%{IncludeDir.EFFEKSEER_RENDERER_VULKAN}",
         "%{IncludeDir.LLGI}",
-        "%{IncludeDir.MESHOPTIMIZER}"
+        "%{IncludeDir.MESHOPTIMIZER}",
+        "%{IncludeDir.BC7ENC_RDO}"
     }
 
     libdirs { "%{cfg.targetdir}" }
@@ -91,7 +91,6 @@ project "Ignite.Engine"
         "NRI",
         "ZLIB",
         "Lua",
-        "yaml-cpp",
         "msdf-atlas-gen",
         "msdfgen",
         "freetype",
@@ -101,6 +100,7 @@ project "Ignite.Engine"
         "RmlUi",
         "Effekseer",
         "meshoptimizer",
+        "bc7enc_rdo",
     }
 
     defines {

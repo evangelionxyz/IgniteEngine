@@ -1171,6 +1171,8 @@ R"(<Project>
 
     bool Project::IsCoreDependenciesUpToDate()
     {
+        if (!m_Info.generateCSharpProject)
+            return true;
 #ifdef IGN_PLATFORM_ANDROID
         return true;
 #endif
@@ -1247,6 +1249,11 @@ R"(<Project>
     bool Project::BuildSolutionWithLog(bool forceRebuild, std::string &outLog) const
     {
         outLog.clear();
+        if (!m_Info.generateCSharpProject)
+        {
+            outLog = "C# project generation is disabled for this project.";
+            return false;
+        }
 #ifdef IGN_PLATFORM_ANDROID
         (void)forceRebuild;
         return std::filesystem::exists(GetScriptModulePath());
@@ -1430,6 +1437,12 @@ R"(<Project>
 
     void Project::RegenerateCSharpProject() const
     {
+        if (!m_Info.generateCSharpProject)
+        {
+            LOG_TRACE("[Project] Skipping C# project regeneration for '{}' (generateCSharpProject = false).", m_Info.name);
+            return;
+        }
+
         std::filesystem::path scriptsDir = GetScriptsDirectory();
 
         std::string compileItems;
@@ -1479,12 +1492,15 @@ R"(<Project>
     {
         // Create root directory
         if (!std::filesystem::exists(m_Info.rootDirectory))
-            std::filesystem::create_directory(m_Info.rootDirectory);
+            std::filesystem::create_directories(m_Info.rootDirectory);
 
-        // Create script bin
-        std::filesystem::path projectBinDir = GetScriptBinDirectory();
-        if (!std::filesystem::exists(projectBinDir))
-            std::filesystem::create_directory(projectBinDir);
+        // Create script bin only when C# project scaffolding is enabled
+        if (m_Info.generateCSharpProject)
+        {
+            std::filesystem::path projectBinDir = GetScriptBinDirectory();
+            if (!std::filesystem::exists(projectBinDir))
+                std::filesystem::create_directories(projectBinDir);
+        }
 
         // Create asset directory
         std::filesystem::path assetDirectory = GetAssetDirectory();
@@ -1803,6 +1819,10 @@ R"(<Project>
     void Project::GenerateProject()
     {
         CreateDirectories();
+        if (!m_Info.generateCSharpProject)
+        {
+            return;
+        }
 #ifdef IGN_PLATFORM_ANDROID
         return;
 #endif

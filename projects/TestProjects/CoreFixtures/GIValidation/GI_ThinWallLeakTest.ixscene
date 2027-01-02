@@ -1,0 +1,564 @@
+{
+    "Scene": {
+        "Version": 4096,
+        "Entities": [
+            {
+                "ID": 6828166345402212649,
+                "Name": "ThinWall",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 0,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        2.0,
+                        0.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        0.20000000298023224,
+                        4.400000095367432,
+                        6.0
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        2.0,
+                        0.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        0.20000000298023224,
+                        4.400000095367432,
+                        6.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600007
+                }
+            },
+            {
+                "ID": 3300210774167917570,
+                "Name": "DarkBack",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 1,
+                "Transform": {
+                    "WorldTranslation": [
+                        5.199999809265137,
+                        2.0,
+                        0.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        0.4000000059604645,
+                        4.400000095367432,
+                        6.0
+                    ],
+                    "LocalTranslation": [
+                        5.199999809265137,
+                        2.0,
+                        0.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        0.4000000059604645,
+                        4.400000095367432,
+                        6.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600008
+                }
+            },
+            {
+                "ID": 16416104570425052344,
+                "Name": "DarkFloor",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 2,
+                "Transform": {
+                    "WorldTranslation": [
+                        2.5,
+                        -0.20000000298023224,
+                        0.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        5.400000095367432,
+                        0.4000000059604645,
+                        6.0
+                    ],
+                    "LocalTranslation": [
+                        2.5,
+                        -0.20000000298023224,
+                        0.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        5.400000095367432,
+                        0.4000000059604645,
+                        6.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600009
+                }
+            },
+            {
+                "ID": 6853878420926258362,
+                "Name": "DarkCeiling",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 3,
+                "Transform": {
+                    "WorldTranslation": [
+                        2.5,
+                        4.199999809265137,
+                        0.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        5.400000095367432,
+                        0.4000000059604645,
+                        6.0
+                    ],
+                    "LocalTranslation": [
+                        2.5,
+                        4.199999809265137,
+                        0.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        5.400000095367432,
+                        0.4000000059604645,
+                        6.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600010
+                }
+            },
+            {
+                "ID": 6846629919549762021,
+                "Name": "DarkSideN",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 4,
+                "Transform": {
+                    "WorldTranslation": [
+                        2.5,
+                        2.0,
+                        -2.9000000953674316
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        5.400000095367432,
+                        4.400000095367432,
+                        0.4000000059604645
+                    ],
+                    "LocalTranslation": [
+                        2.5,
+                        2.0,
+                        -2.9000000953674316
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        5.400000095367432,
+                        4.400000095367432,
+                        0.4000000059604645
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600011
+                }
+            },
+            {
+                "ID": 5624161624860497675,
+                "Name": "DarkSideS",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 5,
+                "Transform": {
+                    "WorldTranslation": [
+                        2.5,
+                        2.0,
+                        2.9000000953674316
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        5.400000095367432,
+                        4.400000095367432,
+                        0.4000000059604645
+                    ],
+                    "LocalTranslation": [
+                        2.5,
+                        2.0,
+                        2.9000000953674316
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        5.400000095367432,
+                        4.400000095367432,
+                        0.4000000059604645
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600012
+                }
+            },
+            {
+                "ID": 11795882577164401290,
+                "Name": "BrightFloor",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 6,
+                "Transform": {
+                    "WorldTranslation": [
+                        -3.0,
+                        -0.20000000298023224,
+                        0.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        6.0,
+                        0.4000000059604645,
+                        6.0
+                    ],
+                    "LocalTranslation": [
+                        -3.0,
+                        -0.20000000298023224,
+                        0.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        6.0,
+                        0.4000000059604645,
+                        6.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600013
+                }
+            },
+            {
+                "ID": 17381878177129187573,
+                "Name": "SunBox",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 7,
+                "Transform": {
+                    "WorldTranslation": [
+                        -2.5,
+                        1.5,
+                        0.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        1.5,
+                        2.5,
+                        2.5
+                    ],
+                    "LocalTranslation": [
+                        -2.5,
+                        1.5,
+                        0.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        1.5,
+                        2.5,
+                        2.5
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "StaticMesh": {
+                    "Handle": 900600014
+                }
+            },
+            {
+                "ID": 16121171576847235841,
+                "Name": "Sun",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 8,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "WorldRotation": [
+                        -0.36497169733047485,
+                        0.27781590819358826,
+                        0.11507513374090195,
+                        0.8811195492744446
+                    ],
+                    "WorldScale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "LocalRotation": [
+                        -0.36497169733047485,
+                        0.27781590819358826,
+                        0.11507513374090195,
+                        0.8811195492744446
+                    ],
+                    "LocalScale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "DirectionalLight": {
+                    "Color": [
+                        1.0,
+                        0.9599999785423279,
+                        0.8999999761581421,
+                        1.0
+                    ],
+                    "Intensity": 4.5,
+                    "AngularRadius": 45.0,
+                    "ShadowStrength": 1.0,
+                    "ShadowMinBias": 0.00019999999494757503,
+                    "ShadowMaxBias": 0.0020000000949949026,
+                    "PCFRadius": 1.5,
+                    "ShadowDistance": 200.0,
+                    "ShadowResolution": 2,
+                    "CascadeShadow": true,
+                    "SoftShadows": true,
+                    "BakeIndirect": true
+                }
+            },
+            {
+                "ID": 3556952634670414332,
+                "Name": "ThinWallVolume",
+                "Type": "Node",
+                "Parent": 0,
+                "Order": 9,
+                "Transform": {
+                    "WorldTranslation": [
+                        0.0,
+                        2.0,
+                        0.0
+                    ],
+                    "WorldRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "WorldScale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "LocalTranslation": [
+                        0.0,
+                        2.0,
+                        0.0
+                    ],
+                    "LocalRotation": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "LocalScale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ]
+                },
+                "Rendering": {
+                    "Visible": true,
+                    "Mobility": 0,
+                    "CastShadow": true,
+                    "ReceiveShadow": true,
+                    "ContributeGI": true,
+                    "ReceiveGI": true
+                },
+                "IrradianceVolume": {
+                    "Extents": [
+                        4.0,
+                        1.5,
+                        2.0
+                    ],
+                    "Spacing": 1.0,
+                    "Bounces": 2,
+                    "CaptureResolution": 32,
+                    "SHOrder": 2,
+                    "RuntimeMode": 2,
+                    "SkyVisibilitySplit": false,
+                    "NormalBias": 0.25,
+                    "ViewBias": 0.10000000149011612,
+                    "EdgeFade": 1.0,
+                    "Intensity": 1.0,
+                    "Priority": 0,
+                    "DynamicRelight": false,
+                    "RelightProbesPerFrame": 4,
+                    "RelightHysteresis": 0.9200000166893005,
+                    "BakedAsset": 0,
+                    "BakedAssetPath": "Assets/Tests/IgniteGIThinWallValidation/Baked/thin_wall.igi",
+                    "BakeHash": 5452882240792434016
+                }
+            }
+        ]
+    }
+}

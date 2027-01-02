@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+#include "shared_test_project.hpp"
 #include <gtest/gtest.h>
 
 #include "ignite/asset/asset_importer.hpp"
@@ -38,7 +39,7 @@ namespace ignite::tests
 {
     namespace
     {
-        const std::filesystem::path kValidationSceneDir = std::filesystem::path("D:/Dev/Ignite/example/Assets/Scenes/GIValidation");
+        const std::filesystem::path kValidationSceneDir = ignite::test::CoreFixture("GIValidation");
 
         AssetHandle CreateValidationMaterial(AssetManager *am, uint64_t id, const std::string &name,
             const glm::vec3 &baseColor, float metallic = 0.0f, float roughness = 0.85f,
@@ -232,15 +233,14 @@ namespace ignite::tests
     // 1. Cornell Box: red/green wall color bleed, multi-bounce gain, L1 vs L2 SH, Sky-Visibility split, and baked point light shadow
     TEST(GITestScenes, CornellBox_BounceColorBleedAndM8Features)
     {
-        const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteGICornellBox";
+        const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+            ignite::test::RenderingAndGITestTag::Name, "IgniteGICornellBox");
         std::error_code ec;
-        std::filesystem::remove_all(tempDir, ec);
         std::filesystem::create_directories(tempDir / "Baked", ec);
 
-        ProjectInfo info;
-        info.name = "GIValidation_CornellBox";
-        info.rootDirectory = tempDir;
-        Ref<Project> project = Project::Create(info);
+        Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+            ignite::test::RenderingAndGITestTag::Name,
+            ignite::test::RenderingAndGITestTag::GenerateCSharpProject);
         ASSERT_NE(project, nullptr);
 
         AssetManager *am = AssetManager::GetInstance();
@@ -341,15 +341,14 @@ namespace ignite::tests
     // 2. Thin-wall Leak Regression Room: bright exterior vs sealed dark interior across a 0.2m wall
     TEST(GITestScenes, ThinWallLeakTest_DarkInteriorIsolated)
     {
-        const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteGIThinWallValidation";
+        const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+            ignite::test::RenderingAndGITestTag::Name, "IgniteGIThinWallValidation");
         std::error_code ec;
-        std::filesystem::remove_all(tempDir, ec);
         std::filesystem::create_directories(tempDir / "Baked", ec);
 
-        ProjectInfo info;
-        info.name = "GIValidation_ThinWall";
-        info.rootDirectory = tempDir;
-        Ref<Project> project = Project::Create(info);
+        Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+            ignite::test::RenderingAndGITestTag::Name,
+            ignite::test::RenderingAndGITestTag::GenerateCSharpProject);
         ASSERT_NE(project, nullptr);
 
         AssetManager *am = AssetManager::GetInstance();
@@ -419,15 +418,14 @@ namespace ignite::tests
     // 3. Sunlit Corridor / Atrium: indirect multi-bounce falloff into an unlit recessed hallway
     TEST(GITestScenes, SunlitCorridorAtrium_IndirectFalloff)
     {
-        const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteGISunlitAtrium";
+        const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+            ignite::test::RenderingAndGITestTag::Name, "IgniteGISunlitAtrium");
         std::error_code ec;
-        std::filesystem::remove_all(tempDir, ec);
         std::filesystem::create_directories(tempDir / "Baked", ec);
 
-        ProjectInfo info;
-        info.name = "GIValidation_Atrium";
-        info.rootDirectory = tempDir;
-        Ref<Project> project = Project::Create(info);
+        Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+            ignite::test::RenderingAndGITestTag::Name,
+            ignite::test::RenderingAndGITestTag::GenerateCSharpProject);
         ASSERT_NE(project, nullptr);
 
         AssetManager *am = AssetManager::GetInstance();
@@ -503,15 +501,14 @@ namespace ignite::tests
     // 4. Reflection Probes Parallax & Local Self-Occlusion Exclusion: validates side Chrome/Gold spheres
     TEST(GITestScenes, ReflectionProbesParallax_LocalSideSpheresDistinct)
     {
-        const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteGIReflectionParallax";
+        const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+            ignite::test::RenderingAndGITestTag::Name, "IgniteGIReflectionParallax");
         std::error_code ec;
-        std::filesystem::remove_all(tempDir, ec);
         std::filesystem::create_directories(tempDir / "Baked", ec);
 
-        ProjectInfo info;
-        info.name = "GIValidation_ReflectionProbes";
-        info.rootDirectory = tempDir;
-        Ref<Project> project = Project::Create(info);
+        Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+            ignite::test::RenderingAndGITestTag::Name,
+            ignite::test::RenderingAndGITestTag::GenerateCSharpProject);
         ASSERT_NE(project, nullptr);
 
         AssetManager *am = AssetManager::GetInstance();
@@ -603,15 +600,13 @@ namespace ignite::tests
     // 5. OpenPBR + Real glTF 2.0 Models + Static/Movable Point & Spot Light Runtime Shadows
     TEST(GITestScenes, OpenPBRShowcase_RealGLTFAndLocalMobilityShadows)
     {
-        const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteGIOpenPBRShowcase";
+        const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+            ignite::test::RenderingAndGITestTag::Name, "IgniteGIOpenPBRShowcase");
         std::error_code ec;
-        std::filesystem::remove_all(tempDir, ec);
-        std::filesystem::create_directories(tempDir, ec);
 
-        ProjectInfo info;
-        info.name = "GIValidation_OpenPBRShowcase";
-        info.rootDirectory = tempDir;
-        Ref<Project> project = Project::Create(info);
+        Ref<Project> project = ignite::test::SharedTestProjectManager::EnsureProject(
+            ignite::test::RenderingAndGITestTag::Name,
+            ignite::test::RenderingAndGITestTag::GenerateCSharpProject);
         ASSERT_NE(project, nullptr);
 
         AssetManager *am = AssetManager::GetInstance();
@@ -623,7 +618,7 @@ namespace ignite::tests
         std::vector<Ref<StaticMesh>> retainedGLTFMeshes;
         auto tryLoadGLTF = [&](const char *relPath, const char *name, const glm::vec3 &pos, float scale, uint64_t matIdBase) -> std::vector<Ref<Material>>
         {
-            const std::filesystem::path fullPath = std::filesystem::path("E:/3D Models/glTF-Sample-Models/2.0") / relPath;
+            const std::filesystem::path fullPath = ignite::test::ExternalAssetsDir() / "3D Models/glTF-Sample-Models/2.0" / relPath;
             std::vector<Ref<Material>> mats;
             if (!std::filesystem::exists(fullPath))
             {

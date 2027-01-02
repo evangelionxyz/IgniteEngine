@@ -170,21 +170,9 @@ impl ProjectFile {
         serde_json::to_string_pretty(self)
     }
 
-    pub fn from_yaml(yaml_str: &str) -> Result<Self, serde_yaml::Error> {
-        serde_yaml::from_str(yaml_str)
-    }
-
-    pub fn to_yaml(&self) -> Result<String, serde_yaml::Error> {
-        serde_yaml::to_string(self)
-    }
-
     pub fn from_file(filepath: impl AsRef<Path>) -> Result<Self, Box<dyn std::error::Error>> {
         let content = fs::read_to_string(filepath)?;
-        // Try parsing JSON first, then YAML
-        if let Ok(file) = Self::from_json(&content) {
-            return Ok(file);
-        }
-        let file = Self::from_yaml(&content)?;
+        let file = Self::from_json(&content)?;
         Ok(file)
     }
 

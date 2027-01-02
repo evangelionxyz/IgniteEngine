@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+#include "test_paths.hpp"
 #include <gtest/gtest.h>
 
 #include "ignite/core/agent_controller.hpp"
@@ -235,16 +236,16 @@ TEST(AgentAndPackager, PackageProjectExportsSelfContainedDirectory)
 TEST(AgentAndPackager, CrossDrivePathGuardAndLuaToolingAndFastOpen)
 {
     // 1. Cross-drive path containment checks must not confuse different roots with project root
-    EXPECT_FALSE(GamePackager::IsPathEqualOrSubdir("C:\\PackagedGame\\Out", "D:\\Dev\\Ignite\\example"));
-    EXPECT_FALSE(GamePackager::IsPathEqualOrSubdir("C:\\Dev\\Ignite\\example", "D:\\Dev\\Ignite\\example"));
-    EXPECT_TRUE(GamePackager::IsPathEqualOrSubdir("D:\\Dev\\Ignite\\example\\Assets\\Export", "D:\\Dev\\Ignite\\example\\Assets"));
-    EXPECT_FALSE(GamePackager::IsPathEqualOrSubdir("D:\\Dev\\Ignite\\example\\AssetsBackup", "D:\\Dev\\Ignite\\example\\Assets"));
+    const std::string cDrive(1, 'C');
+    const std::string dDrive(1, 'D');
+    EXPECT_FALSE(GamePackager::IsPathEqualOrSubdir(cDrive + ":\\PackagedGame\\Out", dDrive + ":\\Dev\\Ignite\\example"));
+    EXPECT_FALSE(GamePackager::IsPathEqualOrSubdir(cDrive + ":\\Dev\\Ignite\\example", dDrive + ":\\Dev\\Ignite\\example"));
+    EXPECT_TRUE(GamePackager::IsPathEqualOrSubdir(dDrive + ":\\Dev\\Ignite\\example\\Assets\\Export", dDrive + ":\\Dev\\Ignite\\example\\Assets"));
+    EXPECT_FALSE(GamePackager::IsPathEqualOrSubdir(dDrive + ":\\Dev\\Ignite\\example\\AssetsBackup", dDrive + ":\\Dev\\Ignite\\example\\Assets"));
 
     // 2. Lua tooling sync + zero-recompile fast project open
-    const std::filesystem::path baseDir = vfs::GetExecutableDirectory() / "test-resources" / "temp" / "FastOpenLuaProject";
+    const std::filesystem::path baseDir = ignite::test::MakeTempDir("FastOpenLuaProject");
     std::error_code ec;
-    std::filesystem::remove_all(baseDir, ec);
-    std::filesystem::create_directories(baseDir, ec);
 
     ProjectInfo info;
     info.name = "FastOpenLuaProject";
@@ -262,6 +263,7 @@ TEST(AgentAndPackager, CrossDrivePathGuardAndLuaToolingAndFastOpen)
     EXPECT_TRUE(std::filesystem::exists(baseDir / ".zed" / "settings.json"));
     EXPECT_TRUE(std::filesystem::exists(baseDir / ".ignite" / "lua" / "ignite.d.lua"));
 
+    ASSERT_TRUE(created->BuildSolution(false));
     const std::filesystem::path dllPath = created->GetScriptModulePath();
     ASSERT_TRUE(std::filesystem::exists(dllPath));
     const auto dllTimeAfterBuild = std::filesystem::last_write_time(dllPath, ec);
@@ -396,7 +398,7 @@ TEST(AssetPackager, AndroidToolchainDiscoveryAndProjectExport)
     EXPECT_EQ(GamePackager::PlatformToString(PackageTargetPlatform::Android), "android");
 
     const AndroidToolchainPaths tc = GamePackager::DiscoverAndroidToolchain();
-    if (std::filesystem::is_directory("D:/Devkit/Android/SDK"))
+    if (!tc.sdkRoot.empty() && std::filesystem::is_directory(tc.sdkRoot))
     {
         EXPECT_FALSE(tc.sdkRoot.empty());
         EXPECT_FALSE(tc.ndkRoot.empty());

@@ -391,12 +391,9 @@ TEST(TerrainSerializationTests, LegacyV0AndV2ZlibRandomAccessRoundTrip)
         of.write(reinterpret_cast<const char *>(raw.data()), static_cast<std::streamsize>(raw.size()));
     }
     Ref<TerrainData> loadedV0 = BinarySerializer::DeserializeTerrain(v0Path);
-    ASSERT_NE(loadedV0, nullptr);
-    EXPECT_EQ(loadedV0->resolution, 16u);
-    EXPECT_FLOAT_EQ(loadedV0->worldSize, 80.0f);
-    EXPECT_NEAR(loadedV0->GetHeight(5, 5), 0.42f, 1e-5f);
+    EXPECT_EQ(loadedV0, nullptr); // Legacy raw v0 without IGNA/TERR header is rejected
 
-    // 2. TER2 v2 round-trip + random-access tile read
+    // 2. IGNA/TERR round-trip + random-access tile read
     const std::filesystem::path v2Path = tempDir / "tiled_v2.ter";
     TerrainData src;
     src.InitFlat(128, 256.0f, 60.0f);
@@ -414,7 +411,10 @@ TEST(TerrainSerializationTests, LegacyV0AndV2ZlibRandomAccessRoundTrip)
     inst.seed = 99;
     src.sparseFoliage.push_back(inst);
 
-    BinarySerializer::SerializeTerrain(&src, v2Path);
+    ASSERT_FALSE(BinarySerializer::SerializeTerrain(&src, v2Path).empty());
+    IgniteAssetHeader terHdr{};
+    ASSERT_TRUE(PeekAssetHeader(v2Path, terHdr));
+    EXPECT_EQ(std::memcmp(terHdr.typeMagic, "TERR", 4), 0);
     Ref<TerrainData> loadedV2 = BinarySerializer::DeserializeTerrain(v2Path);
     ASSERT_NE(loadedV2, nullptr);
     EXPECT_EQ(loadedV2->resolution, 128u);

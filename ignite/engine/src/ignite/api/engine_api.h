@@ -619,6 +619,8 @@ IGN_API bool        Ignite_Asset_Delete(uint64_t handle);
 IGN_API bool        Ignite_Asset_Rename(uint64_t handle, const char *newName);
 IGN_API bool        Ignite_Asset_Move(uint64_t handle, const char *destDir);
 IGN_API bool        Ignite_Asset_Reimport(uint64_t handle);
+IGN_API bool        Ignite_Asset_ExportToJsonFile(const char *assetPath, const char *outJsonPath);
+IGN_API const char *Ignite_Asset_ExportToJsonString(const char *assetPath);
 IGN_API const char *Ignite_Asset_GetBatchPropertiesJson(const uint64_t *handles, int count);
 IGN_API int         Ignite_Asset_BatchPatchAndSave(const uint64_t *handles, int count, const char *patchJson, bool saveToDisk);
 IGN_API const char *Ignite_Asset_FindReferencesJson(const uint64_t *handles, int count);

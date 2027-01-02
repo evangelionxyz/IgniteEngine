@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Evangelion Manuhutu
 
+#include "shared_test_project.hpp"
 #include <gtest/gtest.h>
 
 #include "ignite/scripting/lua/lua_script_runtime.hpp"
@@ -384,18 +385,15 @@ TEST(LuaScriptRuntime, TextAndDebugOverlayBindingsAndSerialization)
         return script
     )lua");
 
-    const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "IgniteLuaTextSerializeTest";
+    const std::filesystem::path tempDir = ignite::test::SharedTestProjectManager::GetSubdir(
+        ignite::test::ScriptingTestTag::Name, "IgniteLuaTextSerializeTest");
     std::error_code ec;
-    std::filesystem::remove_all(tempDir, ec);
-    std::filesystem::create_directories(tempDir, ec);
 
     {
-        ProjectInfo info;
-        info.name = "TextSerializeTest";
-        info.rootDirectory = tempDir;
-        info.filepath = tempDir / "Test.ixproj";
-        info.assetDirectory = "Assets";
-        Ref<Project> proj = Project::Create(info);
+        Ref<Project> proj = ignite::test::SharedTestProjectManager::EnsureProject(
+            ignite::test::ScriptingTestTag::Name,
+            ignite::test::ScriptingTestTag::GenerateCSharpProject,
+            false);
         Ref<Scene> scene = CreateRef<Scene>(proj.get());
 
         Entity label = SceneManager::CreateEntity(scene.get(), "SignEntity", EntityType_Node);
